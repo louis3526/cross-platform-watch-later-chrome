@@ -259,23 +259,34 @@ document.addEventListener("DOMContentLoaded", () => {
   // 初始化載入狀態
   loadState();
 
+  let lastLocalSaveAt = 0;
+
   // 輔助函式：透過 Background 執行分塊雲端同步與本地 10MB 雙重保存 (粉碎 22 部上限)
   function savePlaylist(list, callback) {
+    lastLocalSaveAt = Date.now();
     chrome.runtime.sendMessage({ action: "SAVE_PLAYLIST", playlist: list }, () => {
-      chrome.storage.local.set({ playlist: list }, () => {
-        if (callback) callback();
-      });
+      if (callback) callback();
     });
   }
 
   // 監聽 Background 與雲端狀態變更事件（隔壁電腦加入或刪除，本地即刻同步更新）
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (changes.playlist) {
-      currentPlaylist = changes.playlist.newValue || [];
-      renderPlaylist();
+    if (area === "local" && changes.playlist) {
+      const nextList = changes.playlist.newValue || [];
+      // 若內容與當前已渲染陣列長度及順序完全一致，略過重複重繪避免畫面跳動
+      const isSame =
+        nextList.length === currentPlaylist.length &&
+        nextList.every((item, idx) => item?.id === currentPlaylist[idx]?.id);
+      if (!isSame) {
+        currentPlaylist = nextList;
+        renderPlaylist();
+      }
     }
     if (area === "sync" && (changes.sync_count || Object.keys(changes).some((k) => k.startsWith("sync_chunk_")))) {
-      loadState();
+      // 忽略本機剛寫入觸發的 sync 回波，避免連續重繪跳動
+      if (Date.now() - lastLocalSaveAt > 800) {
+        loadState();
+      }
     }
     if (changes.playState) {
       currentPlayState = changes.playState.newValue || { isPlaying: false, currentIndex: 0 };
@@ -292,25 +303,29 @@ document.addEventListener("DOMContentLoaded", () => {
       updateGroupFilterUI();
     });
 
-    chrome.storage.local.get(["playlist", "playlist_backup", "playState"], (locRes) => {
+    chrome.storage.local.get(["playlist", "playlist_backup", "local_updated_at", "playState"], (locRes) => {
       let list = Array.isArray(locRes?.playlist) ? locRes.playlist : [];
-      if (list.length === 0 && Array.isArray(locRes?.playlist_backup) && locRes.playlist_backup.length > 0) {
+      const hasLocalTs = typeof locRes?.local_updated_at === "number" && locRes.local_updated_at > 0;
+      if (!hasLocalTs && list.length === 0 && Array.isArray(locRes?.playlist_backup) && locRes.playlist_backup.length > 0) {
         list = locRes.playlist_backup;
         chrome.storage.local.set({ playlist: list });
       }
 
-      if (list.length > 0) {
-        currentPlaylist = list;
-        currentPlayState = locRes?.playState || { isPlaying: false, currentIndex: 0 };
-        renderPlaylist();
-      }
+      currentPlaylist = list;
+      currentPlayState = locRes?.playState || { isPlaying: false, currentIndex: 0 };
+      renderPlaylist();
     });
 
     chrome.runtime.sendMessage({ action: "GET_STATE" }, (res) => {
-      if (res && Array.isArray(res.playlist) && res.playlist.length > 0) {
-        currentPlaylist = res.playlist;
-        currentPlayState = res.playState || { isPlaying: false, currentIndex: 0 };
-        renderPlaylist();
+      if (res && Array.isArray(res.playlist)) {
+        const isSame =
+          res.playlist.length === currentPlaylist.length &&
+          res.playlist.every((item, idx) => item?.id === currentPlaylist[idx]?.id);
+        if (!isSame || res.playlist.length > 0) {
+          currentPlaylist = res.playlist;
+          currentPlayState = res.playState || { isPlaying: false, currentIndex: 0 };
+          renderPlaylist();
+        }
       }
     });
   }
@@ -909,6 +924,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // 單一刪除按鈕事件
     document.querySelectorAll(".btn-remove").forEach((btn) => {
       btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         const idx = parseInt(e.currentTarget.getAttribute("data-index"), 10);
         removeItem(idx);
       });
@@ -1486,7 +1503,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 6. 單一刪除
   function removeItem(index) {
+    if (isNaN(index) || index < 0 || index >= currentPlaylist.length) return;
     currentPlaylist.splice(index, 1);
+    renderPlaylist();
     savePlaylist(currentPlaylist);
   }
 
@@ -1866,7 +1885,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.4";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.5";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }

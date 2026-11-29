@@ -37,13 +37,27 @@ chrome.runtime.onInstalled.addListener(async () => {
 // 常駐背景即刻刷新圖示徽章
 updateBadge();
 
+let isSavingPlaylist = false;
+let lastSavedSyncTimestamp = 0;
+
 // 監聽雲端儲存庫變更（隔壁電腦加入或刪除影片，本機即刻同步刷新徽章與快取，絕不允許空資料覆蓋既有清單）
 chrome.storage.onChanged.addListener(async (changes, area) => {
   try {
     if (area === "sync") {
+      // 若是本機剛觸發的 saveSyncedPlaylist，忽略自我引發的 sync onChanged 避免競態迴圈
+      if (isSavingPlaylist) return;
+      const incomingTs = changes.sync_timestamp?.newValue || 0;
+      if (incomingTs && incomingTs === lastSavedSyncTimestamp) return;
+
       const list = await getSyncedPlaylist();
-      const loc = await chrome.storage.local.get(["playlist"]);
+      const loc = await chrome.storage.local.get(["playlist", "local_updated_at"]);
       const currentLocal = Array.isArray(loc.playlist) ? loc.playlist : [];
+      const localTs = typeof loc.local_updated_at === "number" ? loc.local_updated_at : 0;
+
+      // 若本機時間戳記更新（例如剛刪除影片），絕不用較舊的雲端資料覆蓋本機
+      if (localTs > 0 && incomingTs > 0 && localTs >= incomingTs) {
+        return;
+      }
 
       // 防清空防線：若本地有影片但雲端傳來空清單，嚴禁覆蓋本機！
       if (list.length === 0 && currentLocal.length > 0) {
@@ -278,26 +292,36 @@ async function getSyncedPlaylist() {
         console.warn("Sync unpack error:", e);
       }
 
-      chrome.storage.local.get(["playlist", "playlist_backup"], (locData) => {
+      chrome.storage.local.get(["playlist", "playlist_backup", "local_updated_at"], (locData) => {
         const localList = Array.isArray(locData.playlist) ? locData.playlist : [];
         const backupList = Array.isArray(locData.playlist_backup) ? locData.playlist_backup : [];
+        const localTs = typeof locData.local_updated_at === "number" ? locData.local_updated_at : 0;
+        const syncTs = typeof syncData?.sync_timestamp === "number" ? syncData.sync_timestamp : 0;
 
-        // 優先防線 1：若本機與雲端暫時皆為空，但本地快照有存檔，秒速自動還原防清空！
-        if (localList.length === 0 && syncList.length === 0 && backupList.length > 0) {
+        // 優先防線 1：僅在從未主動清空（無 local_updated_at）且本機與雲端皆為空時，才由快照還原
+        if (localTs === 0 && localList.length === 0 && syncList.length === 0 && backupList.length > 0) {
           console.warn("[安全防線] 偵測到清單暫時為空，自動從本機快照還原", backupList.length, "部影片！");
           chrome.storage.local.set({ playlist: backupList });
           resolve(backupList);
           return;
         }
 
-        // 優先防線 2：本地大於等於雲端，以本地為準
-        if (localList.length >= syncList.length && localList.length > 0) {
+        // 優先防線 2：以時間戳記為準，若本機較新（例如剛刪除影片），絕不讓較舊的雲端清單覆蓋本機
+        if (localTs > 0 && localTs >= syncTs) {
+          resolve(localList);
+          return;
+        }
+
+        if (syncTs > localTs && syncList.length > 0) {
+          chrome.storage.local.set({ playlist: syncList, playlist_backup: syncList, local_updated_at: syncTs });
+          resolve(syncList);
+        } else if (localList.length >= syncList.length && localList.length > 0) {
           resolve(localList);
         } else if (syncList.length > 0) {
           chrome.storage.local.set({ playlist: syncList, playlist_backup: syncList });
           resolve(syncList);
         } else {
-          resolve(localList.length > 0 ? localList : backupList);
+          resolve(localList);
         }
       });
     });
@@ -308,30 +332,38 @@ async function getSyncedPlaylist() {
  * 寫入雲端同步播放清單 (自動分塊與安全 Promise 封裝，絕對不拋出未捕獲錯誤)
  */
 async function saveSyncedPlaylist(list) {
-  // 1. 同步保存至本地 (10MB 無上限大容量保護，若非空自動建立 playlist_backup 永久快照)
+  const nowTs = Date.now();
+  isSavingPlaylist = true;
+  lastSavedSyncTimestamp = nowTs;
+
+  // 1. 同步保存至本地 (含 local_updated_at 與 playlist_backup，主動清空時同步更新快照避免死灰復燃)
   try {
-    const dataToSet = { playlist: list };
-    if (Array.isArray(list) && list.length > 0) {
-      dataToSet.playlist_backup = list;
-    }
+    const dataToSet = {
+      playlist: list,
+      playlist_backup: Array.isArray(list) ? list : [],
+      local_updated_at: nowTs
+    };
     await chrome.storage.local.set(dataToSet);
     updateBadge();
   } catch (e) {
     console.warn("Local storage write error:", e);
   }
 
-  // 2. 輕量化壓縮後分塊寫入 Google 雲端 sync
+  // 2. 輕量化壓縮後分塊寫入 Google 雲端 sync (先寫入再清理多餘舊分塊，避免半途觸發空清單事件)
   try {
     const packedList = list.map(packItemForSync);
     const numChunks = Math.ceil(packedList.length / CHUNK_SIZE);
     const syncPayload = {
       sync_count: packedList.length,
-      sync_timestamp: Date.now()
+      sync_timestamp: nowTs
     };
 
     for (let i = 0; i < numChunks; i++) {
       syncPayload[`sync_chunk_${i}`] = packedList.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
     }
+
+    // 安全寫入 (try-catch 包覆，永不觸發 Uncaught Promise 異常)
+    await chrome.storage.sync.set(syncPayload);
 
     // 清理舊的單一 key 與多餘的分塊 key
     const allKeys = await chrome.storage.sync.get(null);
@@ -341,11 +373,12 @@ async function saveSyncedPlaylist(list) {
     if (keysToRemove.length > 0) {
       await chrome.storage.sync.remove(keysToRemove);
     }
-
-    // 安全寫入 (try-catch 包覆，永不觸發 Uncaught Promise 異常)
-    await chrome.storage.sync.set(syncPayload);
   } catch (err) {
     console.warn("[稍後觀看] 雲端同步配額保護已觸發，本機已安全完整儲存:", err);
+  } finally {
+    setTimeout(() => {
+      isSavingPlaylist = false;
+    }, 300);
   }
 
   return list;
