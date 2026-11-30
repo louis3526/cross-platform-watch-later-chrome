@@ -429,6 +429,7 @@ document.addEventListener("DOMContentLoaded", () => {
       currentPlaylist.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
     }
 
+    renderPlaylist();
     savePlaylist(currentPlaylist, () => {
       setStatus(`已依「${sortSelect.options[sortSelect.selectedIndex].text}」完成排序`, "success");
     });
@@ -908,6 +909,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // 置頂按鈕事件 (移至最上方)
     document.querySelectorAll(".btn-action-top").forEach((btn) => {
       btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         const idx = parseInt(e.currentTarget.getAttribute("data-index"), 10);
         moveToTop(idx);
       });
@@ -916,6 +919,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // 置底按鈕事件 (移至最下方)
     document.querySelectorAll(".btn-action-bottom").forEach((btn) => {
       btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         const idx = parseInt(e.currentTarget.getAttribute("data-index"), 10);
         moveToBottom(idx);
       });
@@ -938,6 +943,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const target = currentPlaylist.splice(fromIndex, 1)[0];
     currentPlaylist.unshift(target);
     if (sortSelect) sortSelect.value = "manual";
+    renderPlaylist();
     savePlaylist(currentPlaylist, () => {
       setStatus(`已將「${target.title}」排至最上方`, "success");
     });
@@ -949,6 +955,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const target = currentPlaylist.splice(fromIndex, 1)[0];
     currentPlaylist.push(target);
     if (sortSelect) sortSelect.value = "manual";
+    renderPlaylist();
     savePlaylist(currentPlaylist, () => {
       setStatus(`已將「${target.title}」排至最下方`, "success");
     });
@@ -1487,6 +1494,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // 自動將排序切換回「手動」
       if (sortSelect) sortSelect.value = "manual";
 
+      renderPlaylist();
       savePlaylist(currentPlaylist, () => {
         setStatus("已依拖曳調整播放順序", "info");
       });
@@ -1593,6 +1601,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (currentPlaylist.length === 0) return;
     if (confirm("確定要清空目前所有稍後觀看影片嗎？")) {
       currentPlaylist = [];
+      renderPlaylist();
       chrome.storage.local.set({
         playState: { isPlaying: false, currentIndex: 0, playerTabId: null }
       });
@@ -1885,7 +1894,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.5";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.6";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }
