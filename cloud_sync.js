@@ -113,62 +113,53 @@ async function uploadToCloudSync(playlist, customCode = null) {
   }
 
   const packed = packListForCloud(playlist);
-  const grpRes = await chrome.storage.local.get(["video_groups"]);
-  const groups = grpRes?.video_groups || [];
+  const locRes = await chrome.storage.local.get(["video_groups", "local_updated_at"]);
+  const groups = locRes?.video_groups || [];
+  const updatedAt = typeof locRes?.local_updated_at === "number" && locRes.local_updated_at > 0 ? locRes.local_updated_at : Date.now();
   const jsonStr = JSON.stringify({
     playlist: packed,
     groups: groups,
     count: playlist.length,
-    updatedAt: Date.now()
+    updatedAt
   });
 
-  let lastError = null;
-
-  // 節點 1: 優先嘗試 cl1p.net (相容舊版雙機)
-  try {
-    const cl1pResp = await fetch(`${CL1P_ENDPOINT}/${encodeURIComponent(code)}`, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-      body: jsonStr,
-      signal: AbortSignal.timeout(20000)
-    });
-    if (cl1pResp.ok) {
-      // 同步備份一份至 ntfy.sh，避免 cl1p 閱後即焚導致下次拉取為空
-      fetch(`${NTFY_ENDPOINT}/${getNtfyTopic(code)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-        body: jsonStr,
-        signal: AbortSignal.timeout(15000)
-      }).catch(() => {});
-      await setCloudSyncCode(code);
-      await chrome.storage.local.set({ cloud_last_synced: Date.now() });
-      return { success: true, syncCode: code, count: playlist.length, provider: "cl1p" };
-    }
-    lastError = new Error(`cl1p HTTP ${cl1pResp.status}`);
-  } catch (e) {
-    lastError = e;
-    console.warn("cl1p.net upload error, trying backup node:", e);
-  }
-
-  // 節點 2: 備援節點 ntfy.sh (穩定高可用、支援重複讀取)
-  try {
-    const ntfyResp = await fetch(`${NTFY_ENDPOINT}/${getNtfyTopic(code)}`, {
+  // 雙節點並行上傳 (ntfy.sh 支援重複讀取 + cl1p.net 相容舊版)
+  const [ntfyResult, cl1pResult] = await Promise.allSettled([
+    fetch(`${NTFY_ENDPOINT}/${getNtfyTopic(code)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json; charset=utf-8" },
       body: jsonStr,
       signal: AbortSignal.timeout(20000)
-    });
-    if (ntfyResp.ok) {
-      await setCloudSyncCode(code);
-      await chrome.storage.local.set({ cloud_last_synced: Date.now() });
-      return { success: true, syncCode: code, count: playlist.length, provider: "ntfy" };
-    }
-    lastError = new Error(`ntfy HTTP ${ntfyResp.status}`);
-  } catch (e) {
-    lastError = e;
+    }).then((r) => {
+      if (!r.ok) throw new Error(`ntfy HTTP ${r.status}`);
+      return "ntfy";
+    }),
+    fetch(`${CL1P_ENDPOINT}/${encodeURIComponent(code)}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      body: jsonStr,
+      signal: AbortSignal.timeout(20000)
+    }).then((r) => {
+      if (!r.ok) throw new Error(`cl1p HTTP ${r.status}`);
+      return "cl1p";
+    })
+  ]);
+
+  const succeededProvider =
+    ntfyResult.status === "fulfilled"
+      ? "ntfy"
+      : cl1pResult.status === "fulfilled"
+      ? "cl1p"
+      : null;
+
+  if (succeededProvider) {
+    await setCloudSyncCode(code);
+    await chrome.storage.local.set({ cloud_last_synced: updatedAt });
+    return { success: true, syncCode: code, count: playlist.length, provider: succeededProvider, updatedAt };
   }
 
-  throw new Error(`雲端伺服器回應異常 (${lastError?.message || "連線逾時"})，請檢查網路連線後重試`);
+  const errMsg = ntfyResult.reason?.message || cl1pResult.reason?.message || "連線逾時";
+  throw new Error(`雲端伺服器回應異常 (${errMsg})，請檢查網路連線後重試`);
 }
 
 /**
@@ -185,39 +176,7 @@ async function downloadFromCloudSync(customCode = null) {
 
   let lastError = null;
 
-  // 節點 1: 從 cl1p.net 讀取
-  try {
-    const cl1pResp = await fetch(`${CL1P_ENDPOINT}/${encodeURIComponent(code)}`, {
-      method: "GET",
-      signal: AbortSignal.timeout(20000)
-    });
-    if (cl1pResp.ok) {
-      const text = await cl1pResp.text();
-      if (text && text.trim().startsWith("{")) {
-        const data = JSON.parse(text.trim());
-        if (data && Array.isArray(data.playlist)) {
-          const unpacked = unpackListFromCloud(data.playlist);
-          if (Array.isArray(data.groups) && data.groups.length > 0) {
-            await chrome.storage.local.set({ video_groups: data.groups });
-          }
-          await setCloudSyncCode(code);
-          await chrome.storage.local.set({ cloud_last_synced: data.updatedAt || Date.now() });
-          return {
-            success: true,
-            playlist: unpacked,
-            groups: data.groups || [],
-            count: unpacked.length,
-            updatedAt: data.updatedAt || Date.now()
-          };
-        }
-      }
-    }
-  } catch (e) {
-    lastError = e;
-    console.warn("cl1p.net download error, trying backup node:", e);
-  }
-
-  // 節點 2: 從 ntfy.sh 讀取最新一筆同步資料 (相容純文字訊息與 >4KB 附件)
+  // 節點 1: 優先從 ntfy.sh 讀取最新一筆同步資料 (支援重複讀取不消失，相容純文字訊息與 >4KB 附件)
   try {
     const ntfyResp = await fetch(`${NTFY_ENDPOINT}/${getNtfyTopic(code)}/json?poll=1&since=all`, {
       method: "GET",
@@ -254,6 +213,38 @@ async function downloadFromCloudSync(customCode = null) {
             }
           }
         } catch (_) {}
+      }
+    }
+  } catch (e) {
+    lastError = e;
+    console.warn("ntfy.sh download error, trying cl1p node:", e);
+  }
+
+  // 節點 2: 備援從 cl1p.net 讀取
+  try {
+    const cl1pResp = await fetch(`${CL1P_ENDPOINT}/${encodeURIComponent(code)}`, {
+      method: "GET",
+      signal: AbortSignal.timeout(20000)
+    });
+    if (cl1pResp.ok) {
+      const text = await cl1pResp.text();
+      if (text && text.trim().startsWith("{")) {
+        const data = JSON.parse(text.trim());
+        if (data && Array.isArray(data.playlist)) {
+          const unpacked = unpackListFromCloud(data.playlist);
+          if (Array.isArray(data.groups) && data.groups.length > 0) {
+            await chrome.storage.local.set({ video_groups: data.groups });
+          }
+          await setCloudSyncCode(code);
+          await chrome.storage.local.set({ cloud_last_synced: data.updatedAt || Date.now() });
+          return {
+            success: true,
+            playlist: unpacked,
+            groups: data.groups || [],
+            count: unpacked.length,
+            updatedAt: data.updatedAt || Date.now()
+          };
+        }
       }
     }
   } catch (e) {

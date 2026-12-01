@@ -328,6 +328,34 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
     });
+
+    // 開啟面板時靜默檢查網路雲端空間是否有較新備份，若有則自動拉取還原
+    (async () => {
+      try {
+        const syncCode = await getCloudSyncCode();
+        if (!syncCode) return;
+        const loc = await chrome.storage.local.get(["local_updated_at"]);
+        const localTs = typeof loc?.local_updated_at === "number" ? loc.local_updated_at : 0;
+        const cloudRes = await downloadFromCloudSync(syncCode);
+        if (cloudRes && cloudRes.success && Array.isArray(cloudRes.playlist)) {
+          const cloudTs = cloudRes.updatedAt || 0;
+          if (cloudTs > localTs) {
+            currentPlaylist = cloudRes.playlist;
+            if (Array.isArray(cloudRes.groups) && cloudRes.groups.length > 0) {
+              videoGroups = cloudRes.groups;
+              updateGroupFilterUI();
+            }
+            await chrome.storage.local.set({
+              playlist: currentPlaylist,
+              playlist_backup: currentPlaylist,
+              local_updated_at: cloudTs
+            });
+            renderPlaylist();
+            setStatus(`☁️ 已自動從雲端同步最新清單 (${currentPlaylist.length} 部影片)`, "success");
+          }
+        }
+      } catch (_) {}
+    })();
   }
 
   // 2. 獨立新分頁開啟 / 關閉大視窗雙向切換
@@ -1326,9 +1354,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // 儲存群組設定到 local
+  // 儲存群組設定到 local 並自動同步至網路雲端
   function saveCustomGroups() {
     chrome.storage.local.set({ video_groups: videoGroups });
+    chrome.runtime.sendMessage({ action: "SAVE_GROUPS", groups: videoGroups });
   }
 
   // 關閉跨平台群組彈窗事件
@@ -1894,7 +1923,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.6";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.7";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }

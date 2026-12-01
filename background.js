@@ -4,7 +4,7 @@
  */
 
 if (typeof importScripts === "function") {
-  importScripts("i18n.js");
+  importScripts("i18n.js", "cloud_sync.js");
 }
 
 // 初始化右鍵選單與預設資料（支援從本地平滑遷移至雲端 sync 儲存庫）
@@ -33,6 +33,13 @@ chrome.runtime.onInstalled.addListener(async () => {
     }
   });
 });
+
+// 瀏覽器開機啟動時自動從雲端拉取較新備份
+if (chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    autoSyncFromCloudIfNewer().catch(() => {});
+  });
+}
 
 // 常駐背景即刻刷新圖示徽章
 updateBadge();
@@ -131,6 +138,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (action === "SAVE_GROUPS") {
+    const groups = Array.isArray(message.groups) ? message.groups : [];
+    const nowTs = Date.now();
+    chrome.storage.local.set({ video_groups: groups, local_updated_at: nowTs }, async () => {
+      try {
+        await chrome.storage.sync.set({ sync_groups: groups, sync_timestamp: nowTs });
+      } catch (_) {}
+      const list = await getSyncedPlaylist();
+      scheduleAutoCloudUpload(list);
+      sendResponse({ success: true });
+    });
+    return true;
+  }
+
   if (action === "GET_STATE") {
     getSyncedPlaylist().then((playlist) => {
       chrome.storage.local.get(["playState"], (res) => {
@@ -223,7 +244,8 @@ function packItemForSync(item) {
     d: item.duration || "",
     a: item.addedAt || Date.now(),
     u: item.url || "",
-    i: thumb
+    i: thumb,
+    g: Array.isArray(item.groupIds) ? item.groupIds : ["grp_default"]
   };
 }
 
@@ -263,7 +285,8 @@ function unpackItemFromSync(raw) {
     title: raw.t || defaultTitle,
     thumbnail: raw.i || defaultThumb,
     duration: raw.d || "",
-    addedAt: raw.a || Date.now()
+    addedAt: raw.a || Date.now(),
+    groupIds: Array.isArray(raw.g) ? raw.g : ["grp_default"]
   };
 }
 
@@ -381,7 +404,51 @@ async function saveSyncedPlaylist(list) {
     }, 300);
   }
 
+  // 3. 自動非同步上傳至網路雲端空間（防關機遺失）
+  scheduleAutoCloudUpload(list);
+
   return list;
+}
+
+let autoCloudUploadTimer = null;
+function scheduleAutoCloudUpload(list) {
+  if (autoCloudUploadTimer) clearTimeout(autoCloudUploadTimer);
+  autoCloudUploadTimer = setTimeout(async () => {
+    try {
+      if (typeof uploadToCloudSync !== "function") return;
+      let code = await getCloudSyncCode();
+      if (!code) {
+        code = "dl-" + Math.random().toString(36).substring(2, 8);
+        await setCloudSyncCode(code);
+      }
+      await uploadToCloudSync(Array.isArray(list) ? list : [], code);
+    } catch (e) {
+      console.warn("[自動雲端備份] 背景上傳略過:", e?.message || e);
+    }
+  }, 1500);
+}
+
+async function autoSyncFromCloudIfNewer() {
+  if (typeof downloadFromCloudSync !== "function") return;
+  const code = await getCloudSyncCode();
+  if (!code) return;
+  const loc = await chrome.storage.local.get(["local_updated_at", "playlist"]);
+  const localTs = typeof loc?.local_updated_at === "number" ? loc.local_updated_at : 0;
+  const cloudRes = await downloadFromCloudSync(code);
+  if (cloudRes && cloudRes.success && Array.isArray(cloudRes.playlist)) {
+    const cloudTs = cloudRes.updatedAt || 0;
+    if (cloudTs > localTs) {
+      await chrome.storage.local.set({
+        playlist: cloudRes.playlist,
+        playlist_backup: cloudRes.playlist,
+        local_updated_at: cloudTs
+      });
+      if (Array.isArray(cloudRes.groups) && cloudRes.groups.length > 0) {
+        await chrome.storage.local.set({ video_groups: cloudRes.groups });
+      }
+      updateBadge();
+    }
+  }
 }
 
 /**
