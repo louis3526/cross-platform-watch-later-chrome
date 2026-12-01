@@ -425,7 +425,7 @@ function scheduleAutoCloudUpload(list) {
     } catch (e) {
       console.warn("[自動雲端備份] 背景上傳略過:", e?.message || e);
     }
-  }, 1500);
+  }, 400);
 }
 
 async function autoSyncFromCloudIfNewer() {

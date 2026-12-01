@@ -78,6 +78,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const inputNewGroupName = document.getElementById("input-new-group-name");
   const btnCreateNewGroup = document.getElementById("btn-create-new-group");
   let currentTargetGroupItem = null;
+  let currentTargetGroupItemId = null;
 
   // 讀取語言並套用 (預設隨作業系統自動偵測)
   initLanguage();
@@ -401,15 +402,30 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const syncCode = await getCloudSyncCode();
       if (syncCode) {
+        const loc = await chrome.storage.local.get(["local_updated_at"]);
+        const localTs = typeof loc?.local_updated_at === "number" ? loc.local_updated_at : 0;
         const cloudRes = await downloadFromCloudSync(syncCode);
         if (cloudRes && cloudRes.success && Array.isArray(cloudRes.playlist)) {
-          currentPlaylist = cloudRes.playlist;
-          savePlaylist(currentPlaylist, () => {
-            renderPlaylist();
+          const cloudTs = cloudRes.updatedAt || 0;
+          if (cloudTs > localTs) {
+            currentPlaylist = cloudRes.playlist;
+            if (Array.isArray(cloudRes.groups) && cloudRes.groups.length > 0) {
+              videoGroups = cloudRes.groups;
+              updateGroupFilterUI();
+            }
+            savePlaylist(currentPlaylist, () => {
+              renderPlaylist();
+              setTimeout(() => btnReloadSync.classList.remove("is-spinning"), 400);
+              setStatus(`✓ 已從 24hr 雲端中繼站同步！目前共 ${currentPlaylist.length} 部影片`, "success");
+            });
+            return;
+          } else if (localTs > cloudTs && currentPlaylist.length > 0) {
+            // 本機較新時，主動將本機最新清單與群組推上雲端，絕不讓舊雲端蓋掉本機
+            await uploadToCloudSync(currentPlaylist, syncCode);
             setTimeout(() => btnReloadSync.classList.remove("is-spinning"), 400);
-            setStatus(`✓ 已從 24hr 雲端中繼站同步！目前共 ${currentPlaylist.length} 部影片`, "success");
-          });
-          return;
+            setStatus(`✓ 本機為最新狀態，已同步備份至雲端 (${currentPlaylist.length} 部影片)`, "success");
+            return;
+          }
         }
       }
     } catch (e) {
@@ -1217,6 +1233,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function openCrossGroupsModal(item) {
     if (!item) return;
     currentTargetGroupItem = item;
+    currentTargetGroupItemId = item.id;
 
     if (modalCrossGroups) modalCrossGroups.style.display = "flex";
     if (crossGroupsTargetTitle) {
@@ -1228,12 +1245,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 渲染跨平台自訂群組清單
   function renderCrossGroupsModal() {
-    if (!crossGroupsContainer || !currentTargetGroupItem) return;
+    const liveItem = currentPlaylist.find((x) => x.id === currentTargetGroupItemId) || currentTargetGroupItem;
+    if (!crossGroupsContainer || !liveItem) return;
+    currentTargetGroupItem = liveItem;
     crossGroupsContainer.replaceChildren();
 
-    const curGroupIds = Array.isArray(currentTargetGroupItem.groupIds)
-      ? currentTargetGroupItem.groupIds
-      : (currentTargetGroupItem.groupIds ? [currentTargetGroupItem.groupIds] : ["grp_default"]);
+    const curGroupIds = Array.isArray(liveItem.groupIds)
+      ? liveItem.groupIds
+      : (liveItem.groupIds ? [liveItem.groupIds] : ["grp_default"]);
 
     videoGroups.forEach((grp) => {
       const isSelected = curGroupIds.includes(grp.id);
@@ -1328,26 +1347,30 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // 點擊整列切換加入/移出
       itemRow.addEventListener("click", () => {
-        if (!Array.isArray(currentTargetGroupItem.groupIds)) {
-          currentTargetGroupItem.groupIds = ["grp_default"];
+        const targetItem = currentPlaylist.find((x) => x.id === currentTargetGroupItemId) || currentTargetGroupItem;
+        if (!targetItem) return;
+        currentTargetGroupItem = targetItem;
+
+        if (!Array.isArray(targetItem.groupIds)) {
+          targetItem.groupIds = ["grp_default"];
         }
 
-        const idx = currentTargetGroupItem.groupIds.indexOf(grp.id);
+        const idx = targetItem.groupIds.indexOf(grp.id);
         if (idx >= 0) {
-          currentTargetGroupItem.groupIds.splice(idx, 1);
-          if (currentTargetGroupItem.groupIds.length === 0) {
-            currentTargetGroupItem.groupIds = ["grp_default"];
+          targetItem.groupIds.splice(idx, 1);
+          if (targetItem.groupIds.length === 0) {
+            targetItem.groupIds = ["grp_default"];
           }
           setStatus(`✓ 已從「${grp.name}」移出`, "success");
         } else {
-          currentTargetGroupItem.groupIds.push(grp.id);
+          targetItem.groupIds.push(grp.id);
           setStatus(`✓ 已加入「${grp.name}」！`, "success");
         }
 
-        savePlaylist(currentPlaylist);
         renderCrossGroupsModal();
         updateGroupFilterUI();
         renderPlaylist();
+        savePlaylist(currentPlaylist);
       });
 
       crossGroupsContainer.appendChild(itemRow);
@@ -1398,12 +1421,13 @@ document.addEventListener("DOMContentLoaded", () => {
       saveCustomGroups();
 
       // 若當前有開啟某部影片，自動為其勾選此新群組
-      if (currentTargetGroupItem) {
-        if (!Array.isArray(currentTargetGroupItem.groupIds)) {
-          currentTargetGroupItem.groupIds = ["grp_default"];
+      const targetItem = currentPlaylist.find((x) => x.id === currentTargetGroupItemId) || currentTargetGroupItem;
+      if (targetItem) {
+        if (!Array.isArray(targetItem.groupIds)) {
+          targetItem.groupIds = ["grp_default"];
         }
-        if (!currentTargetGroupItem.groupIds.includes(newId)) {
-          currentTargetGroupItem.groupIds.push(newId);
+        if (!targetItem.groupIds.includes(newId)) {
+          targetItem.groupIds.push(newId);
           savePlaylist(currentPlaylist);
         }
       }
@@ -1923,7 +1947,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.7";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.8";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }
