@@ -69,6 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
   ];
   let activeGroupFilter = "all";
   let groupItems = {}; // 獨立群組資料夾副本儲存庫 { [groupId]: [itemClone, ...] }
+  const groupSortModes = {}; // 各群組獨立記錄排序選單狀態
   const selectGroupFilter = document.getElementById("select-group-filter");
 
   // 跨平台自訂群組彈窗元件
@@ -539,6 +540,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   function applySorting(sortType) {
+    groupSortModes[activeGroupFilter] = sortType;
     if (sortType === "manual") return;
 
     const list = getActiveDisplayList();
@@ -1342,6 +1344,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   selectGroupFilter?.addEventListener("change", (e) => {
     activeGroupFilter = e.target.value;
+    if (sortSelect) {
+      sortSelect.value = groupSortModes[activeGroupFilter] || "manual";
+    }
     renderPlaylist();
   });
 
@@ -2094,7 +2099,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.17";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.18";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }
