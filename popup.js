@@ -541,22 +541,23 @@ document.addEventListener("DOMContentLoaded", () => {
   function applySorting(sortType) {
     if (sortType === "manual") return;
 
+    const list = getActiveDisplayList();
     if (sortType === "date-desc") {
       // 加入時間 (最新 ➔ 最舊)
-      currentPlaylist.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+      list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     } else if (sortType === "date-asc") {
       // 加入時間 (最舊 ➔ 最新)
-      currentPlaylist.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+      list.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
     } else if (sortType === "platform") {
       // 依平台分組 (YouTube 在前，B站隨後)
-      currentPlaylist.sort((a, b) => a.platform.localeCompare(b.platform));
+      list.sort((a, b) => (a.platform || "").localeCompare(b.platform || ""));
     } else if (sortType === "title-asc") {
       // 標題名稱字母
-      currentPlaylist.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+      list.sort((a, b) => (a.title || "").localeCompare(b.title || "", "zh-Hant"));
     }
 
     renderPlaylist();
-    savePlaylist(currentPlaylist, () => {
+    saveActiveList(() => {
       setStatus(`已依「${sortSelect.options[sortSelect.selectedIndex].text}」完成排序`, "success");
     });
   }
@@ -2056,7 +2057,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.15";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.16";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }
