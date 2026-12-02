@@ -212,9 +212,15 @@
       const rawDur = durationElem?.textContent?.trim() || "";
       const duration = /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(rawDur) ? rawDur : "";
 
-      // 擷取 YouTube 封面上的真實縮圖
+      // 擷取 YouTube 封面上的真實縮圖 (若尚未載入或為 data: 佔位圖，自動以 videoId 組出官方封面)
       const ytImg = card.querySelector("yt-thumbnail-view-model img, ytd-thumbnail img, #thumbnail img, img");
       let thumbUrl = ytImg?.getAttribute("src") || ytImg?.currentSrc || "";
+      if (!thumbUrl || thumbUrl.startsWith("data:")) {
+        const ytIdMatch = fullUrl.match(/(?:watch\?v=|shorts\/|youtu\.be\/)([^"&?\/\s]{11})/i);
+        if (ytIdMatch) {
+          thumbUrl = `https://i.ytimg.com/vi/${ytIdMatch[1]}/hqdefault.jpg`;
+        }
+      }
 
       // 3. 尋找縮圖容器掛載點 (優先鎖定新版 yt-thumbnail-view-model、Shorts 縮圖容器與舊版 ytd-thumbnail)
       const thumbContainer = card.querySelector(

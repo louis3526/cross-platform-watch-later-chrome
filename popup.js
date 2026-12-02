@@ -638,9 +638,29 @@ document.addEventListener("DOMContentLoaded", () => {
       thumbBoxDiv.className = "item-thumb-box";
       thumbBoxDiv.title = t("thumbDblClickTitle");
       const thumbImgEl = document.createElement("img");
-      thumbImgEl.src = item.thumbnail;
+      const ytIdMatch = (item.url || "").match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i);
+      const ytVideoId = item.videoId || (ytIdMatch ? ytIdMatch[1] : "");
+      let thumbSrc = item.thumbnail || "";
+      if (item.platform === "youtube" && ytVideoId && (!thumbSrc || thumbSrc.includes("icon48.png") || thumbSrc.startsWith("data:"))) {
+        thumbSrc = `https://i.ytimg.com/vi/${ytVideoId}/hqdefault.jpg`;
+        item.thumbnail = thumbSrc;
+      }
+      thumbImgEl.src = thumbSrc || "icons/icon48.png";
       thumbImgEl.referrerPolicy = "no-referrer";
       thumbImgEl.alt = "thumb";
+      thumbImgEl.addEventListener("error", () => {
+        const step = thumbImgEl.dataset.fallbackStep || "0";
+        if (item.platform === "youtube" && ytVideoId && step === "0") {
+          thumbImgEl.dataset.fallbackStep = "1";
+          thumbImgEl.src = `https://i.ytimg.com/vi/${ytVideoId}/hqdefault.jpg`;
+        } else if (item.platform === "youtube" && ytVideoId && step === "1") {
+          thumbImgEl.dataset.fallbackStep = "2";
+          thumbImgEl.src = `https://i.ytimg.com/vi/${ytVideoId}/mqdefault.jpg`;
+        } else if (step !== "done") {
+          thumbImgEl.dataset.fallbackStep = "done";
+          thumbImgEl.src = "icons/icon48.png";
+        }
+      });
       const platformBadgeSpan = document.createElement("span");
       platformBadgeSpan.className = `item-platform-badge ${platformBadgeClass}`;
       platformBadgeSpan.textContent = platformLabel;
@@ -1947,7 +1967,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.8";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.9";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }

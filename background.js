@@ -464,7 +464,8 @@ async function parseVideoInfo(rawUrl, fallbackTitle = "", fallbackDuration = "",
     const videoId = ytMatch[1];
     const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
     let title = fallbackTitle && !fallbackTitle.includes("YouTube") ? fallbackTitle : "";
-    let thumbnail = fallbackThumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+    const invalidThumb = !fallbackThumbnail || fallbackThumbnail.startsWith("data:") || fallbackThumbnail.includes("icon48.png");
+    let thumbnail = invalidThumb ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : fallbackThumbnail;
 
     // 嘗試透過 oembed 獲取精確標題
     try {
