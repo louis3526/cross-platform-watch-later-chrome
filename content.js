@@ -7,6 +7,79 @@
  */
 
 (function () {
+  // 若非頂層視窗：僅在「背景音樂專屬 iframe」執行輕量音訊控制，其餘第三方 iframe 一律退出
+  if (window.self !== window.top) {
+    if (window.name === "cppd-bgm-frame") {
+      initBgmIframeWorker();
+    }
+    return;
+  }
+
+  function initBgmIframeWorker() {
+    let targetVol = 0.35;
+    let isUserPaused = false;
+    let endedSent = false;
+
+    window.addEventListener("message", (e) => {
+      const d = e.data;
+      if (!d || d.target !== "cppd-bgm-frame") return;
+      const v = document.querySelector("video");
+      if (d.cmd === "setVolume") {
+        targetVol = Math.max(0, Math.min(1, (Number(d.volume) || 0) / 100));
+        if (v) {
+          v.muted = targetVol === 0;
+          v.volume = targetVol;
+        }
+      } else if (d.cmd === "pause") {
+        isUserPaused = true;
+        if (v) v.pause();
+      } else if (d.cmd === "play") {
+        isUserPaused = false;
+        if (v) v.play().catch(() => {});
+      }
+    });
+
+    const keepAlive = setInterval(() => {
+      const v = document.querySelector("video");
+      if (!v) return;
+
+      // 自動跳過 YouTube 廣告
+      const skipBtn = document.querySelector(".ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern");
+      if (skipBtn) skipBtn.click();
+
+      const player = document.getElementById("movie_player");
+      if (player && player.classList.contains("ad-showing")) {
+        v.muted = true;
+        if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.5) {
+          v.currentTime = v.duration - 0.1;
+        }
+        return;
+      }
+
+      // 強制維持 1.0x 正常速度與指定音量，絕不受主影片 2.5x 影響
+      if (Math.abs(v.playbackRate - 1) > 0.05) {
+        v.playbackRate = 1;
+      }
+      if (v.muted && targetVol > 0) v.muted = false;
+      if (Math.abs(v.volume - targetVol) > 0.02) v.volume = targetVol;
+
+      if (!isUserPaused && v.paused && !v.ended) {
+        v.play().catch(() => {});
+      }
+
+      if (!v.dataset.cppdBgmBound) {
+        v.dataset.cppdBgmBound = "true";
+        v.addEventListener("ended", () => {
+          if (endedSent) return;
+          endedSent = true;
+          window.parent.postMessage({ source: "cppd-bgm-frame", event: "ended" }, "*");
+        });
+      }
+    }, 300);
+
+    window.addEventListener("unload", () => clearInterval(keepAlive));
+  }
+
   let hasTriggeredEnd = false;
   let dockElement = null;
   let isMinimized = false;
@@ -1292,25 +1365,37 @@
     bgmBox.append(badge, infoBox, actionsBox);
     parentDock.appendChild(bgmBox);
 
-    // 隱藏的 1x1 背景音訊 iframe（絕不開啟新分頁/視窗）
+    // 隱藏但位於視窗內的背景音訊 iframe（避免 Chrome 節流螢幕外靜音，絕不開啟新分頁/視窗）
     let bgmIframe = null;
     function ensureBgmIframe() {
       if (bgmIframe && document.body.contains(bgmIframe)) return bgmIframe;
       bgmIframe = document.createElement("iframe");
       bgmIframe.id = "cppd-bgm-iframe";
+      bgmIframe.name = "cppd-bgm-frame";
       bgmIframe.allow = "autoplay; encrypted-media";
       bgmIframe.style.cssText =
-        "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;border:0;";
+        "position:fixed;right:8px;bottom:8px;width:200px;height:112px;opacity:0.001;pointer-events:none;border:0;z-index:1;";
       document.body.appendChild(bgmIframe);
       return bgmIframe;
     }
 
-    function postYtCmd(func, args = []) {
+    function sendBgmCommand(cmd, extra = {}) {
       if (!bgmIframe?.contentWindow) return;
-      bgmIframe.contentWindow.postMessage(
-        JSON.stringify({ event: "command", func, args }),
-        "*"
-      );
+      bgmIframe.contentWindow.postMessage({ target: "cppd-bgm-frame", cmd, ...extra }, "*");
+      // 同時發送 YouTube Embed JS API 指令以相容跨網域 Embed 模式
+      const ytMap = {
+        play: { func: "playVideo", args: [] },
+        pause: { func: "pauseVideo", args: [] },
+        setVolume: { func: "setVolume", args: [extra.volume ?? bgmVolume] },
+        setRate1: { func: "setPlaybackRate", args: [1] }
+      };
+      const ytCmd = ytMap[cmd];
+      if (ytCmd) {
+        bgmIframe.contentWindow.postMessage(
+          JSON.stringify({ event: "command", func: ytCmd.func, args: ytCmd.args }),
+          "*"
+        );
+      }
     }
 
     function updateBgmUI() {
@@ -1350,20 +1435,33 @@
       const ytId = item.platform === "youtube" ? (item.videoId || ytMatch?.[1] || "") : (ytMatch?.[1] || "");
 
       if (ytId) {
-        iframe.onload = () => {
-          try {
-            iframe.contentWindow?.postMessage(
+        const isOnYoutube = location.hostname.includes("youtube.com");
+        if (isOnYoutube) {
+          // 在 YouTube 本站內直接以同源 watch 頁面播放，100% 免疫「禁止嵌入 (Error 150)」限制
+          iframe.onload = () => {
+            setTimeout(() => sendBgmCommand("setVolume", { volume: bgmVolume }), 400);
+          };
+          iframe.src = `https://www.youtube.com/watch?v=${ytId}`;
+        } else {
+          // 跨站 (例如 B站) 使用 YouTube Embed JS API 並持續握手直到 onReady
+          let handshakeCount = 0;
+          const hsTimer = setInterval(() => {
+            if (!bgmIsPlaying || !bgmIframe?.contentWindow || handshakeCount++ > 15) {
+              clearInterval(hsTimer);
+              return;
+            }
+            bgmIframe.contentWindow.postMessage(
               JSON.stringify({ event: "listening", id: "cppd-bgm" }),
               "*"
             );
-            setTimeout(() => {
-              postYtCmd("setPlaybackRate", [1]);
-              postYtCmd("setVolume", [bgmVolume]);
-              postYtCmd("playVideo");
-            }, 350);
-          } catch (_) {}
-        };
-        iframe.src = `https://www.youtube.com/embed/${ytId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0`;
+          }, 300);
+          iframe.onload = () => {
+            sendBgmCommand("setRate1");
+            sendBgmCommand("setVolume", { volume: bgmVolume });
+            sendBgmCommand("play");
+          };
+          iframe.src = `https://www.youtube.com/embed/${ytId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
+        }
       } else if (item.platform === "bilibili" && item.videoId) {
         iframe.onload = null;
         iframe.src = `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(item.videoId)}&autoplay=1&muted=0`;
@@ -1388,18 +1486,29 @@
       updateBgmUI();
     }
 
-    // 監聽 YouTube Embed 播放結束與錯誤事件，自動連播下一首背景音樂
+    // 監聽同源 Worker 與跨站 YouTube Embed 播放結束/錯誤事件，自動連播下一首背景音樂
     window.addEventListener("message", (e) => {
-      if (!bgmIsPlaying || !e.origin || !e.origin.includes("youtube.com")) return;
+      if (!bgmIsPlaying) return;
+      if (e.data?.source === "cppd-bgm-frame") {
+        if (e.data.event === "ended") {
+          playBgmAt(bgmIndex + 1);
+        }
+        return;
+      }
+      if (!e.origin || !e.origin.includes("youtube.com")) return;
       try {
         const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
         if (!data) return;
-        if (data.event === "onStateChange") {
+        if (data.event === "onReady") {
+          sendBgmCommand("setRate1");
+          sendBgmCommand("setVolume", { volume: bgmVolume });
+          sendBgmCommand("play");
+        } else if (data.event === "onStateChange") {
           if (data.info === 0) {
             playBgmAt(bgmIndex + 1);
           } else if (data.info === 1) {
-            postYtCmd("setPlaybackRate", [1]);
-            postYtCmd("setVolume", [bgmVolume]);
+            sendBgmCommand("setRate1");
+            sendBgmCommand("setVolume", { volume: bgmVolume });
           }
         } else if (data.event === "onError") {
           if (musicList.length > 1) {
@@ -1414,11 +1523,11 @@
         playBgmAt(bgmIndex);
       } else if (bgmIsPaused) {
         bgmIsPaused = false;
-        postYtCmd("playVideo");
+        sendBgmCommand("play");
         updateBgmUI();
       } else {
         bgmIsPaused = true;
-        postYtCmd("pauseVideo");
+        sendBgmCommand("pause");
         updateBgmUI();
       }
     });
@@ -1435,7 +1544,7 @@
 
     volInput.addEventListener("input", () => {
       bgmVolume = parseInt(volInput.value, 10) || 0;
-      postYtCmd("setVolume", [bgmVolume]);
+      sendBgmCommand("setVolume", { volume: bgmVolume });
       if (bgmIsPlaying) {
         subDiv.textContent = bgmIsPaused ? "已暫停 (1.0x 背景音樂)" : `♫ 1.0x 原速播放中・音量 ${bgmVolume}%`;
       }
