@@ -1714,25 +1714,25 @@
         if (!musicIds.includes("grp_music")) musicIds.push("grp_music");
 
         const merged = [];
-        const seen = new Set();
-        const pushUnique = (item) => {
+        const seenIds = new Set();
+        const pushItem = (item) => {
           if (!item) return;
-          const key = item.videoId || item.url || item.id;
-          if (!key || seen.has(key)) return;
-          seen.add(key);
+          const uid = item.id || `${item.videoId || item.url}_${merged.length}`;
+          if (seenIds.has(uid)) return;
+          seenIds.add(uid);
           merged.push(item);
         };
 
-        // 1. 優先讀取獨立群組資料夾複製副本 (group_items)
+        // 1. 優先讀取獨立群組資料夾複製副本 (group_items，允許同首歌曲重複複製連播)
         musicIds.forEach((gid) => {
           if (Array.isArray(groupItems[gid])) {
-            groupItems[gid].forEach(pushUnique);
+            groupItems[gid].forEach(pushItem);
           }
         });
         // 2. 向下相容舊版尚留於外部清單的音樂項目
         all.forEach((item) => {
           if (Array.isArray(item.groupIds) && item.groupIds.some((gid) => musicIds.includes(gid))) {
-            pushUnique(item);
+            pushItem(item);
           }
         });
 

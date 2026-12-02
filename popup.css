@@ -749,6 +749,38 @@ body {
   transform: translateY(0);
 }
 
+.btn-duplicate-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #6ee7b7;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  white-space: nowrap;
+  user-select: none;
+  height: 26px;
+  min-width: 82px;
+}
+
+.btn-duplicate-item:hover {
+  background: #10b981;
+  border-color: #34d399;
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.4);
+}
+
+.btn-duplicate-item:active {
+  transform: translateY(0);
+}
+
 .btn-save-yt-icon {
   font-size: 12px;
   line-height: 1;

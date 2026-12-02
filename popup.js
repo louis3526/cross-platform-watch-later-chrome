@@ -811,9 +811,31 @@ document.addEventListener("DOMContentLoaded", () => {
 
       actionsDiv.append(btnTop, btnDel, btnBottom);
 
-      // 藍框處：上下堆疊專屬按鈕 (上方: 存至 YouTube 清單 / 下方: 存至跨平台自訂群組)
+      // 藍框處：上下堆疊專屬按鈕 (最上方: 複製到下方 / 中間: 存至 YouTube 清單 / 下方: 存至跨平台自訂群組)
       const ytSaveBox = document.createElement("div");
       ytSaveBox.className = "item-yt-save-box";
+
+      // 0. 最上方：複製列表按鈕 (在當前影片下方產生相同影片，可連播 2x/3x 次)
+      const btnDuplicate = document.createElement("button");
+      btnDuplicate.className = "btn-duplicate-item";
+      btnDuplicate.dataset.index = String(index);
+      btnDuplicate.title = "在下方複製一部相同影片，方便連續播放兩次、三次";
+
+      const dupIcon = document.createElement("span");
+      dupIcon.className = "btn-save-yt-icon";
+      dupIcon.textContent = "📋";
+
+      const dupText = document.createElement("span");
+      dupText.className = "btn-save-yt-text";
+      dupText.textContent = "複製";
+
+      btnDuplicate.append(dupIcon, dupText);
+      btnDuplicate.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        duplicateItemAt(index);
+      });
+      ytSaveBox.appendChild(btnDuplicate);
 
       // 1. 上方：YouTube 原生清單按鈕 (僅 YouTube 影片顯示)
       if (item.platform === "youtube") {
@@ -1673,6 +1695,21 @@ document.addEventListener("DOMContentLoaded", () => {
     saveActiveList();
   }
 
+  // 6.1 複製影片到當前項目正下方（支援連續播放 2 次、3 次）
+  function duplicateItemAt(index) {
+    const list = getActiveDisplayList();
+    if (isNaN(index) || index < 0 || index >= list.length) return;
+    const src = list[index];
+    const copy = JSON.parse(JSON.stringify(src));
+    copy.id = `${src.platform || "v"}_${src.videoId || "c"}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    list.splice(index + 1, 0, copy);
+    if (sortSelect) sortSelect.value = "manual";
+    renderPlaylist();
+    saveActiveList(() => {
+      setStatus(`✓ 已在下方複製「${src.title || "影片"}」`, "success");
+    });
+  }
+
   // 7. 貼上網址手動新增
   btnAddUrl.addEventListener("click", handleAddUrl);
   inputUrl.addEventListener("keypress", (e) => {
@@ -2057,7 +2094,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.16";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.17";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }
