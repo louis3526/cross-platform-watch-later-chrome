@@ -1173,6 +1173,9 @@
     mainBox.append(badge, infoBox, actionsBox);
     dockElement.appendChild(mainBox);
 
+    // 掛載「音樂收藏」背景音訊迷你播放器（免開視窗、正常 1.0x 速度播放）
+    injectMusicBgmBar(dockElement, makeDockBtn);
+
     document.body.appendChild(dockElement);
 
     // 綁定按鈕事件
@@ -1232,6 +1235,235 @@
 
     // 智慧自動隱藏機制：開播顯示 3.5 秒後自動淡出，滑鼠移動或鍵盤按鍵時自動喚醒浮現
     setupDockAutoHide();
+  }
+
+  /**
+   * 音樂資料夾背景音訊播放器（免開新視窗、正常 1.0x 播放速度、純出聲當背景音樂）
+   */
+  function injectMusicBgmBar(parentDock, makeDockBtn) {
+    if (!parentDock || document.getElementById("cppd-bgm-box")) return;
+
+    let musicList = [];
+    let bgmIndex = 0;
+    let bgmIsPlaying = false;
+    let bgmIsPaused = false;
+    let bgmVolume = 35;
+
+    const bgmBox = document.createElement("div");
+    bgmBox.className = "cppd-container cppd-bgm-container";
+    bgmBox.id = "cppd-bgm-box";
+
+    const badge = document.createElement("div");
+    badge.className = "cppd-badge cppd-bgm-badge";
+    badge.title = "音樂收藏背景播放器 (免開視窗・1.0x 原速)";
+    const dot = document.createElement("span");
+    dot.className = "cppd-pulse-dot cppd-bgm-dot";
+    const countSpan = document.createElement("span");
+    countSpan.textContent = "🎵 0 / 0";
+    badge.append(dot, countSpan);
+
+    const infoBox = document.createElement("div");
+    infoBox.className = "cppd-info";
+    const titleDiv = document.createElement("div");
+    titleDiv.className = "cppd-title";
+    titleDiv.textContent = "背景音樂 (音樂收藏)";
+    const subDiv = document.createElement("div");
+    subDiv.className = "cppd-next";
+    subDiv.textContent = "點擊 ▶ 免開視窗純播放聲音 (1.0x)";
+    infoBox.append(titleDiv, subDiv);
+
+    const actionsBox = document.createElement("div");
+    actionsBox.className = "cppd-actions";
+
+    const btnPrev = makeDockBtn("cppd-bgm-prev", "cppd-btn", "上一首音樂", "⏮");
+    const btnPlay = makeDockBtn("cppd-bgm-play", "cppd-btn", "播放/暫停背景音樂", "▶");
+    const btnNext = makeDockBtn("cppd-bgm-next", "cppd-btn", "下一首音樂", "⏭");
+    const btnStop = makeDockBtn("cppd-bgm-stop", "cppd-btn cppd-btn-stop", "停止背景音樂", "⏹");
+
+    const volInput = document.createElement("input");
+    volInput.type = "range";
+    volInput.min = "0";
+    volInput.max = "100";
+    volInput.value = String(bgmVolume);
+    volInput.className = "cppd-bgm-vol";
+    volInput.title = "背景音樂音量";
+
+    actionsBox.append(btnPrev, btnPlay, btnNext, volInput, btnStop);
+    bgmBox.append(badge, infoBox, actionsBox);
+    parentDock.appendChild(bgmBox);
+
+    // 隱藏的 1x1 背景音訊 iframe（絕不開啟新分頁/視窗）
+    let bgmIframe = null;
+    function ensureBgmIframe() {
+      if (bgmIframe && document.body.contains(bgmIframe)) return bgmIframe;
+      bgmIframe = document.createElement("iframe");
+      bgmIframe.id = "cppd-bgm-iframe";
+      bgmIframe.allow = "autoplay; encrypted-media";
+      bgmIframe.style.cssText =
+        "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;border:0;";
+      document.body.appendChild(bgmIframe);
+      return bgmIframe;
+    }
+
+    function postYtCmd(func, args = []) {
+      if (!bgmIframe?.contentWindow) return;
+      bgmIframe.contentWindow.postMessage(
+        JSON.stringify({ event: "command", func, args }),
+        "*"
+      );
+    }
+
+    function updateBgmUI() {
+      const total = musicList.length;
+      const cur = total > 0 ? musicList[bgmIndex % total] : null;
+      countSpan.textContent = total > 0 ? `🎵 ${bgmIsPlaying ? (bgmIndex % total) + 1 : 0} / ${total}` : "🎵 0 / 0";
+      dot.classList.toggle("is-playing", bgmIsPlaying && !bgmIsPaused);
+      btnPlay.textContent = bgmIsPlaying && !bgmIsPaused ? "⏸" : "▶";
+
+      if (total === 0) {
+        titleDiv.textContent = "音樂收藏目前無影片";
+        subDiv.textContent = "請先將影片存入「音樂收藏」群組";
+      } else if (bgmIsPlaying && cur) {
+        titleDiv.textContent = cur.title || "背景音樂";
+        titleDiv.title = cur.title || "";
+        subDiv.textContent = bgmIsPaused ? "已暫停 (1.0x 背景音樂)" : `♫ 1.0x 原速播放中・音量 ${bgmVolume}%`;
+      } else {
+        titleDiv.textContent = cur?.title || "背景音樂 (音樂收藏)";
+        subDiv.textContent = `共 ${total} 首・點 ▶ 免開視窗直接出聲`;
+      }
+    }
+
+    function playBgmAt(idx) {
+      if (musicList.length === 0) {
+        showToast("「音樂收藏」群組目前沒有歌曲！");
+        return;
+      }
+      bgmIndex = ((idx % musicList.length) + musicList.length) % musicList.length;
+      const item = musicList[bgmIndex];
+      const iframe = ensureBgmIframe();
+      bgmIsPlaying = true;
+      bgmIsPaused = false;
+
+      const ytMatch = (item.url || "").match(
+        /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i
+      );
+      const ytId = item.platform === "youtube" ? (item.videoId || ytMatch?.[1] || "") : (ytMatch?.[1] || "");
+
+      if (ytId) {
+        iframe.onload = () => {
+          try {
+            iframe.contentWindow?.postMessage(
+              JSON.stringify({ event: "listening", id: "cppd-bgm" }),
+              "*"
+            );
+            setTimeout(() => {
+              postYtCmd("setPlaybackRate", [1]);
+              postYtCmd("setVolume", [bgmVolume]);
+              postYtCmd("playVideo");
+            }, 350);
+          } catch (_) {}
+        };
+        iframe.src = `https://www.youtube.com/embed/${ytId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0`;
+      } else if (item.platform === "bilibili" && item.videoId) {
+        iframe.onload = null;
+        iframe.src = `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(item.videoId)}&autoplay=1&muted=0`;
+      } else {
+        showToast("此格式暫不支援背景直撥，自動跳下一首");
+        if (musicList.length > 1) {
+          playBgmAt(bgmIndex + 1);
+        }
+        return;
+      }
+      updateBgmUI();
+    }
+
+    function stopBgm() {
+      bgmIsPlaying = false;
+      bgmIsPaused = false;
+      if (bgmIframe) {
+        bgmIframe.src = "about:blank";
+        bgmIframe.remove();
+        bgmIframe = null;
+      }
+      updateBgmUI();
+    }
+
+    // 監聽 YouTube Embed 播放結束與錯誤事件，自動連播下一首背景音樂
+    window.addEventListener("message", (e) => {
+      if (!bgmIsPlaying || !e.origin || !e.origin.includes("youtube.com")) return;
+      try {
+        const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (!data) return;
+        if (data.event === "onStateChange") {
+          if (data.info === 0) {
+            playBgmAt(bgmIndex + 1);
+          } else if (data.info === 1) {
+            postYtCmd("setPlaybackRate", [1]);
+            postYtCmd("setVolume", [bgmVolume]);
+          }
+        } else if (data.event === "onError") {
+          if (musicList.length > 1) {
+            playBgmAt(bgmIndex + 1);
+          }
+        }
+      } catch (_) {}
+    });
+
+    btnPlay.addEventListener("click", () => {
+      if (!bgmIsPlaying) {
+        playBgmAt(bgmIndex);
+      } else if (bgmIsPaused) {
+        bgmIsPaused = false;
+        postYtCmd("playVideo");
+        updateBgmUI();
+      } else {
+        bgmIsPaused = true;
+        postYtCmd("pauseVideo");
+        updateBgmUI();
+      }
+    });
+
+    btnPrev.addEventListener("click", () => {
+      playBgmAt(bgmIndex - 1);
+    });
+
+    btnNext.addEventListener("click", () => {
+      playBgmAt(bgmIndex + 1);
+    });
+
+    btnStop.addEventListener("click", stopBgm);
+
+    volInput.addEventListener("input", () => {
+      bgmVolume = parseInt(volInput.value, 10) || 0;
+      postYtCmd("setVolume", [bgmVolume]);
+      if (bgmIsPlaying) {
+        subDiv.textContent = bgmIsPaused ? "已暫停 (1.0x 背景音樂)" : `♫ 1.0x 原速播放中・音量 ${bgmVolume}%`;
+      }
+    });
+
+    function loadMusicFolder() {
+      chrome.storage.local.get(["playlist", "video_groups"], (res) => {
+        const all = Array.isArray(res?.playlist) ? res.playlist : [];
+        const groups = Array.isArray(res?.video_groups) ? res.video_groups : [];
+        const musicIds = groups
+          .filter((g) => g.id === "grp_music" || (g.name || "").includes("音樂"))
+          .map((g) => g.id);
+        if (!musicIds.includes("grp_music")) musicIds.push("grp_music");
+
+        musicList = all.filter(
+          (item) => Array.isArray(item.groupIds) && item.groupIds.some((gid) => musicIds.includes(gid))
+        );
+        if (bgmIndex >= musicList.length) bgmIndex = 0;
+        updateBgmUI();
+      });
+    }
+
+    loadMusicFolder();
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && (changes.playlist || changes.video_groups)) {
+        loadMusicFolder();
+      }
+    });
   }
 
   let dockHideTimer = null;

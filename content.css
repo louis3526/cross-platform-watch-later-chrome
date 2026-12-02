@@ -11,6 +11,41 @@
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.cppd-bgm-container {
+  border-color: rgba(168, 85, 247, 0.35) !important;
+  padding: 6px 12px !important;
+  gap: 8px !important;
+}
+
+.cppd-bgm-badge {
+  color: #c084fc !important;
+  background: rgba(168, 85, 247, 0.16) !important;
+  cursor: pointer;
+}
+
+.cppd-bgm-dot {
+  background-color: #64748b !important;
+  box-shadow: none !important;
+  animation: none !important;
+}
+
+.cppd-bgm-dot.is-playing {
+  background-color: #c084fc !important;
+  box-shadow: 0 0 8px #c084fc !important;
+  animation: cppd-pulse 1.8s infinite !important;
+}
+
+.cppd-bgm-vol {
+  width: 54px;
+  height: 4px;
+  accent-color: #c084fc;
+  cursor: pointer;
 }
 
 /* 自動隱藏淡出狀態 (平時無操作時自動隱藏，徹底不遮擋影片內容) */

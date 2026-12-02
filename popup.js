@@ -1978,7 +1978,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.10";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.11";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }
