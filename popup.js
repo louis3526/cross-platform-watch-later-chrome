@@ -68,6 +68,7 @@ document.addEventListener("DOMContentLoaded", () => {
     { id: "grp_tech", name: "科技開箱", badge: "💻" }
   ];
   let activeGroupFilter = "all";
+  let groupItems = {}; // 獨立群組資料夾副本儲存庫 { [groupId]: [itemClone, ...] }
   const selectGroupFilter = document.getElementById("select-group-filter");
 
   // 跨平台自訂群組彈窗元件
@@ -262,6 +263,61 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let lastLocalSaveAt = 0;
 
+  function saveGroupItems(nextMap, callback) {
+    lastLocalSaveAt = Date.now();
+    chrome.runtime.sendMessage({ action: "SAVE_GROUP_ITEMS", groupItems: nextMap }, () => {
+      if (callback) callback();
+    });
+  }
+
+  function isInsideCustomGroup() {
+    return activeGroupFilter && activeGroupFilter !== "all" && activeGroupFilter !== "grp_default";
+  }
+
+  function getActiveDisplayList() {
+    if (!isInsideCustomGroup()) return currentPlaylist;
+    if (!Array.isArray(groupItems[activeGroupFilter])) {
+      groupItems[activeGroupFilter] = [];
+    }
+    return groupItems[activeGroupFilter];
+  }
+
+  function saveActiveList(callback) {
+    if (isInsideCustomGroup()) {
+      saveGroupItems(groupItems, callback);
+    } else {
+      savePlaylist(currentPlaylist, callback);
+    }
+  }
+
+  function isSameVideoItem(a, b) {
+    if (!a || !b) return false;
+    if (a.id && b.id && a.id === b.id) return true;
+    if (a.videoId && b.videoId && a.platform === b.platform && a.videoId === b.videoId) return true;
+    if (a.url && b.url && a.url === b.url) return true;
+    return false;
+  }
+
+  function migrateLegacyGroupAssignments() {
+    let migrated = false;
+    currentPlaylist.forEach((item) => {
+      if (!Array.isArray(item.groupIds)) return;
+      item.groupIds.forEach((gid) => {
+        if (!gid || gid === "grp_default") return;
+        if (!Array.isArray(groupItems[gid])) groupItems[gid] = [];
+        if (!groupItems[gid].some((x) => isSameVideoItem(x, item))) {
+          const copy = JSON.parse(JSON.stringify(item));
+          copy.groupIds = [gid];
+          groupItems[gid].push(copy);
+          migrated = true;
+        }
+      });
+    });
+    if (migrated) {
+      saveGroupItems(groupItems);
+    }
+  }
+
   // 輔助函式：透過 Background 執行分塊雲端同步與本地 10MB 雙重保存 (粉碎 22 部上限)
   function savePlaylist(list, callback) {
     lastLocalSaveAt = Date.now();
@@ -294,6 +350,11 @@ document.addEventListener("DOMContentLoaded", () => {
         renderPlaylist();
       }
     }
+    if (area === "local" && changes.group_items) {
+      groupItems = changes.group_items.newValue || {};
+      updateGroupFilterUI();
+      if (isInsideCustomGroup()) renderPlaylist();
+    }
     if (area === "sync" && (changes.sync_count || Object.keys(changes).some((k) => k.startsWith("sync_chunk_")))) {
       // 忽略本機剛寫入觸發的 sync 回波，避免連續重繪跳動
       if (Date.now() - lastLocalSaveAt > 800) {
@@ -308,9 +369,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 1. 載入狀態 (優先從本地安全快照還原，防清空)
   function loadState() {
-    chrome.storage.local.get(["video_groups"], (grpRes) => {
+    chrome.storage.local.get(["video_groups", "group_items"], (grpRes) => {
       if (Array.isArray(grpRes?.video_groups) && grpRes.video_groups.length > 0) {
         videoGroups = grpRes.video_groups;
+      }
+      if (grpRes?.group_items && typeof grpRes.group_items === "object") {
+        groupItems = grpRes.group_items;
       }
       updateGroupFilterUI();
     });
@@ -324,6 +388,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       currentPlaylist = list;
+      migrateLegacyGroupAssignments();
       currentPlayState = locRes?.playState || { isPlaying: false, currentIndex: 0 };
       renderPlaylist();
     });
@@ -355,8 +420,11 @@ document.addEventListener("DOMContentLoaded", () => {
             currentPlaylist = cloudRes.playlist;
             if (Array.isArray(cloudRes.groups) && cloudRes.groups.length > 0) {
               videoGroups = cloudRes.groups;
-              updateGroupFilterUI();
             }
+            if (cloudRes.groupItems && typeof cloudRes.groupItems === "object") {
+              groupItems = cloudRes.groupItems;
+            }
+            updateGroupFilterUI();
             await chrome.storage.local.set({
               playlist: currentPlaylist,
               playlist_backup: currentPlaylist,
@@ -422,8 +490,11 @@ document.addEventListener("DOMContentLoaded", () => {
             currentPlaylist = cloudRes.playlist;
             if (Array.isArray(cloudRes.groups) && cloudRes.groups.length > 0) {
               videoGroups = cloudRes.groups;
-              updateGroupFilterUI();
             }
+            if (cloudRes.groupItems && typeof cloudRes.groupItems === "object") {
+              groupItems = cloudRes.groupItems;
+            }
+            updateGroupFilterUI();
             savePlaylist(currentPlaylist, () => {
               renderPlaylist();
               setTimeout(() => btnReloadSync.classList.remove("is-spinning"), 400);
@@ -533,11 +604,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (selectedIds.size === 0) return;
 
     if (confirm(`確定要刪除所勾選的 ${selectedIds.size} 部影片嗎？`)) {
-      currentPlaylist = currentPlaylist.filter((item) => !selectedIds.has(item.id));
+      if (isInsideCustomGroup()) {
+        groupItems[activeGroupFilter] = getActiveDisplayList().filter((item) => !selectedIds.has(item.id));
+      } else {
+        currentPlaylist = currentPlaylist.filter((item) => !selectedIds.has(item.id));
+      }
       selectedIds.clear();
-      savePlaylist(currentPlaylist, () => {
+      renderPlaylist();
+      saveActiveList(() => {
         setStatus("已成功刪除所勾選的影片", "success");
-        if (currentPlaylist.length === 0) exitSelectionMode();
+        if (getActiveDisplayList().length === 0) exitSelectionMode();
         updateBatchUI();
       });
     }
@@ -572,15 +648,9 @@ document.addEventListener("DOMContentLoaded", () => {
       btnPlayAll.classList.replace("btn-secondary", "btn-success");
     }
 
-    // 依據跨平台自訂群組篩選要顯示的影片列表
-    const displayList = activeGroupFilter === "all"
-      ? currentPlaylist
-      : currentPlaylist.filter((item) => {
-          if (!item.groupIds || item.groupIds.length === 0) {
-            return activeGroupFilter === "grp_default";
-          }
-          return item.groupIds.includes(activeGroupFilter);
-        });
+    // 依據跨平台自訂群組讀取獨立副本列表（外部刪除不影響群組資料夾）
+    const displayList = getActiveDisplayList();
+    listCounter.textContent = t("videosCount", { n: displayList.length });
 
     if (displayList.length === 0) {
       emptyState.style.display = "block";
@@ -594,8 +664,7 @@ document.addEventListener("DOMContentLoaded", () => {
     updateGroupFilterUI();
 
     displayList.forEach((item, displayIdx) => {
-      const realIndex = currentPlaylist.findIndex((x) => x.id === item.id);
-      const index = realIndex >= 0 ? realIndex : displayIdx;
+      const index = displayIdx;
       const isCurrentPlaying = currentPlayState.isPlaying && currentPlayState.currentIndex === index;
       const li = document.createElement("li");
       li.className = `playlist-item ${isCurrentPlaying ? "is-playing" : ""}`;
@@ -733,7 +802,7 @@ document.addEventListener("DOMContentLoaded", () => {
       btnBottom.dataset.index = String(index);
       btnBottom.title = t("moveBottomTitle");
       btnBottom.textContent = "⤓";
-      if (index === currentPlaylist.length - 1) {
+      if (index === displayList.length - 1) {
         btnBottom.disabled = true;
         btnBottom.style.opacity = "0.25";
         btnBottom.style.cursor = "default";
@@ -946,20 +1015,12 @@ document.addEventListener("DOMContentLoaded", () => {
         thumbBox.addEventListener("dblclick", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          chrome.runtime.sendMessage({ action: "START_PLAYLIST", startIndex: index }, (res) => {
+          chrome.runtime.sendMessage({ action: "START_PLAYLIST", startIndex: index, groupId: activeGroupFilter }, (res) => {
             if (res && res.success) {
               setStatus(`立即播放第 ${index + 1} 部: ${item.title}`, "success");
             }
           });
         });
-      }
-
-      // 圖片載入失敗退回預設圖示 (CSP 規範安全寫法)
-      const thumbImg = li.querySelector(".item-thumb-box img");
-      if (thumbImg) {
-        thumbImg.addEventListener("error", function () {
-          this.src = "icons/icon48.png";
-        }, { once: true });
       }
 
       // 拖曳事件綁定 (HTML5 Drag & Drop)
@@ -1014,24 +1075,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 置頂 (移至最上方)
   function moveToTop(fromIndex) {
-    if (fromIndex <= 0 || fromIndex >= currentPlaylist.length) return;
-    const target = currentPlaylist.splice(fromIndex, 1)[0];
-    currentPlaylist.unshift(target);
+    const list = getActiveDisplayList();
+    if (fromIndex <= 0 || fromIndex >= list.length) return;
+    const target = list.splice(fromIndex, 1)[0];
+    list.unshift(target);
     if (sortSelect) sortSelect.value = "manual";
     renderPlaylist();
-    savePlaylist(currentPlaylist, () => {
+    saveActiveList(() => {
       setStatus(`已將「${target.title}」排至最上方`, "success");
     });
   }
 
   // 置底 (移至最下方)
   function moveToBottom(fromIndex) {
-    if (fromIndex < 0 || fromIndex >= currentPlaylist.length - 1) return;
-    const target = currentPlaylist.splice(fromIndex, 1)[0];
-    currentPlaylist.push(target);
+    const list = getActiveDisplayList();
+    if (fromIndex < 0 || fromIndex >= list.length - 1) return;
+    const target = list.splice(fromIndex, 1)[0];
+    list.push(target);
     if (sortSelect) sortSelect.value = "manual";
     renderPlaylist();
-    savePlaylist(currentPlaylist, () => {
+    saveActiveList(() => {
       setStatus(`已將「${target.title}」排至最下方`, "success");
     });
   }
@@ -1236,10 +1299,9 @@ document.addEventListener("DOMContentLoaded", () => {
     selectGroupFilter.appendChild(optAll);
 
     videoGroups.forEach((grp) => {
-      const count = currentPlaylist.filter((x) => {
-        if (!x.groupIds || x.groupIds.length === 0) return grp.id === "grp_default";
-        return x.groupIds.includes(grp.id);
-      }).length;
+      const count = grp.id === "grp_default"
+        ? currentPlaylist.length
+        : (Array.isArray(groupItems[grp.id]) ? groupItems[grp.id].length : 0);
 
       const opt = document.createElement("option");
       opt.value = grp.id;
@@ -1274,24 +1336,20 @@ document.addEventListener("DOMContentLoaded", () => {
     renderCrossGroupsModal();
   }
 
-  // 渲染跨平台自訂群組清單
+  // 渲染跨平台自訂群組清單（存入群組即複製一份獨立副本至該群組資料夾）
   function renderCrossGroupsModal() {
-    const liveItem = currentPlaylist.find((x) => x.id === currentTargetGroupItemId) || currentTargetGroupItem;
+    const liveItem = getActiveDisplayList().find((x) => x.id === currentTargetGroupItemId)
+      || currentPlaylist.find((x) => x.id === currentTargetGroupItemId)
+      || currentTargetGroupItem;
     if (!crossGroupsContainer || !liveItem) return;
     currentTargetGroupItem = liveItem;
     crossGroupsContainer.replaceChildren();
 
-    const curGroupIds = Array.isArray(liveItem.groupIds)
-      ? liveItem.groupIds
-      : (liveItem.groupIds ? [liveItem.groupIds] : ["grp_default"]);
-
     videoGroups.forEach((grp) => {
-      const isSelected = curGroupIds.includes(grp.id);
-
-      const count = currentPlaylist.filter((x) => {
-        if (!x.groupIds || x.groupIds.length === 0) return grp.id === "grp_default";
-        return x.groupIds.includes(grp.id);
-      }).length;
+      const isDefault = grp.id === "grp_default";
+      const folderList = isDefault ? currentPlaylist : (Array.isArray(groupItems[grp.id]) ? groupItems[grp.id] : []);
+      const isSelected = folderList.some((x) => isSameVideoItem(x, liveItem));
+      const count = folderList.length;
 
       const itemRow = document.createElement("div");
       itemRow.className = `cross-group-item ${isSelected ? "is-selected" : ""}`;
@@ -1349,16 +1407,11 @@ document.addEventListener("DOMContentLoaded", () => {
       } else {
         btnDel.addEventListener("click", (e) => {
           e.stopPropagation();
-          if (window.confirm(`確定要刪除「${grp.name}」群組嗎？（群組內的影片仍會保留於全部影片清單）`)) {
+          if (window.confirm(`確定要刪除「${grp.name}」群組嗎？（此群組內的收藏資料將會一併移除，但不影響外部清單）`)) {
             videoGroups = videoGroups.filter((g) => g.id !== grp.id);
-            // 同時從所有影片中移除此群組 ID
-            currentPlaylist.forEach((x) => {
-              if (Array.isArray(x.groupIds)) {
-                x.groupIds = x.groupIds.filter((gid) => gid !== grp.id);
-              }
-            });
+            delete groupItems[grp.id];
             saveCustomGroups();
-            savePlaylist(currentPlaylist);
+            saveGroupItems(groupItems);
             renderCrossGroupsModal();
             updateGroupFilterUI();
             renderPlaylist();
@@ -1376,32 +1429,45 @@ document.addEventListener("DOMContentLoaded", () => {
       rightBox.append(btnEdit, btnDel, checkSpan);
       itemRow.append(leftBox, rightBox);
 
-      // 點擊整列切換加入/移出
+      // 點擊整列切換加入/移出（複製一份獨立副本存入群組資料夾，外部刪除不影響）
       itemRow.addEventListener("click", () => {
-        const targetItem = currentPlaylist.find((x) => x.id === currentTargetGroupItemId) || currentTargetGroupItem;
+        const targetItem = getActiveDisplayList().find((x) => x.id === currentTargetGroupItemId)
+          || currentPlaylist.find((x) => x.id === currentTargetGroupItemId)
+          || currentTargetGroupItem;
         if (!targetItem) return;
         currentTargetGroupItem = targetItem;
 
-        if (!Array.isArray(targetItem.groupIds)) {
-          targetItem.groupIds = ["grp_default"];
-        }
-
-        const idx = targetItem.groupIds.indexOf(grp.id);
-        if (idx >= 0) {
-          targetItem.groupIds.splice(idx, 1);
-          if (targetItem.groupIds.length === 0) {
-            targetItem.groupIds = ["grp_default"];
+        if (grp.id === "grp_default") {
+          const existIdx = currentPlaylist.findIndex((x) => isSameVideoItem(x, targetItem));
+          if (existIdx >= 0) {
+            currentPlaylist.splice(existIdx, 1);
+            setStatus(`✓ 已從「${grp.name}」移出`, "success");
+          } else {
+            const copy = JSON.parse(JSON.stringify(targetItem));
+            copy.groupIds = ["grp_default"];
+            currentPlaylist.unshift(copy);
+            setStatus(`✓ 已複製一份至「${grp.name}」！`, "success");
           }
-          setStatus(`✓ 已從「${grp.name}」移出`, "success");
+          savePlaylist(currentPlaylist);
         } else {
-          targetItem.groupIds.push(grp.id);
-          setStatus(`✓ 已加入「${grp.name}」！`, "success");
+          if (!Array.isArray(groupItems[grp.id])) groupItems[grp.id] = [];
+          const existIdx = groupItems[grp.id].findIndex((x) => isSameVideoItem(x, targetItem));
+          if (existIdx >= 0) {
+            groupItems[grp.id].splice(existIdx, 1);
+            setStatus(`✓ 已從「${grp.name}」移出`, "success");
+          } else {
+            const copy = JSON.parse(JSON.stringify(targetItem));
+            copy.id = `${copy.platform || "v"}_${copy.videoId || Date.now()}_${grp.id}`;
+            copy.groupIds = [grp.id];
+            groupItems[grp.id].unshift(copy);
+            setStatus(`✓ 已複製一份存入「${grp.name}」（外部刪除仍保留）！`, "success");
+          }
+          saveGroupItems(groupItems);
         }
 
         renderCrossGroupsModal();
         updateGroupFilterUI();
         renderPlaylist();
-        savePlaylist(currentPlaylist);
       });
 
       crossGroupsContainer.appendChild(itemRow);
@@ -1451,15 +1517,18 @@ document.addEventListener("DOMContentLoaded", () => {
       videoGroups.push(newGrp);
       saveCustomGroups();
 
-      // 若當前有開啟某部影片，自動為其勾選此新群組
-      const targetItem = currentPlaylist.find((x) => x.id === currentTargetGroupItemId) || currentTargetGroupItem;
+      // 若當前有開啟某部影片，自動複製一份存入此新群組資料夾
+      const targetItem = getActiveDisplayList().find((x) => x.id === currentTargetGroupItemId)
+        || currentPlaylist.find((x) => x.id === currentTargetGroupItemId)
+        || currentTargetGroupItem;
       if (targetItem) {
-        if (!Array.isArray(targetItem.groupIds)) {
-          targetItem.groupIds = ["grp_default"];
-        }
-        if (!targetItem.groupIds.includes(newId)) {
-          targetItem.groupIds.push(newId);
-          savePlaylist(currentPlaylist);
+        if (!Array.isArray(groupItems[newId])) groupItems[newId] = [];
+        if (!groupItems[newId].some((x) => isSameVideoItem(x, targetItem))) {
+          const copy = JSON.parse(JSON.stringify(targetItem));
+          copy.id = `${copy.platform || "v"}_${copy.videoId || Date.now()}_${newId}`;
+          copy.groupIds = [newId];
+          groupItems[newId].unshift(copy);
+          saveGroupItems(groupItems);
         }
       }
 
@@ -1569,17 +1638,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (draggedItemIndex === targetIndex) return;
 
-      const movedItem = currentPlaylist.splice(draggedItemIndex, 1)[0];
+      const list = getActiveDisplayList();
+      const movedItem = list.splice(draggedItemIndex, 1)[0];
       const insertAt = e.clientY < midY ? targetIndex : targetIndex + 1;
       const finalIndex = draggedItemIndex < insertAt ? insertAt - 1 : insertAt;
 
-      currentPlaylist.splice(finalIndex, 0, movedItem);
+      list.splice(finalIndex, 0, movedItem);
 
       // 自動將排序切換回「手動」
       if (sortSelect) sortSelect.value = "manual";
 
       renderPlaylist();
-      savePlaylist(currentPlaylist, () => {
+      saveActiveList(() => {
         setStatus("已依拖曳調整播放順序", "info");
       });
     });
@@ -1593,12 +1663,13 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // 6. 單一刪除
+  // 6. 單一刪除（外部清單刪除不影響群組資料夾副本；群組內刪除僅移出該群組）
   function removeItem(index) {
-    if (isNaN(index) || index < 0 || index >= currentPlaylist.length) return;
-    currentPlaylist.splice(index, 1);
+    const list = getActiveDisplayList();
+    if (isNaN(index) || index < 0 || index >= list.length) return;
+    list.splice(index, 1);
     renderPlaylist();
-    savePlaylist(currentPlaylist);
+    saveActiveList();
   }
 
   // 7. 貼上網址手動新增
@@ -1662,11 +1733,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 9. 自動連播按鈕
   btnPlayAll.addEventListener("click", () => {
-    if (currentPlaylist.length === 0) {
+    const list = getActiveDisplayList();
+    if (list.length === 0) {
       setStatus("請先加入影片再開始播放！", "error");
       return;
     }
-    chrome.runtime.sendMessage({ action: "START_PLAYLIST", startIndex: 0 }, (res) => {
+    chrome.runtime.sendMessage({ action: "START_PLAYLIST", startIndex: 0, groupId: activeGroupFilter }, (res) => {
       if (res && res.success) {
         setStatus("開始跨平台自動連續播放！", "success");
       }
@@ -1680,16 +1752,22 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // 11. 清空全部清單
+  // 11. 清空全部清單（若在外部清單清空，各群組資料夾副本依然保留）
   btnClearAll.addEventListener("click", () => {
-    if (currentPlaylist.length === 0) return;
-    if (confirm("確定要清空目前所有稍後觀看影片嗎？")) {
-      currentPlaylist = [];
+    const list = getActiveDisplayList();
+    if (list.length === 0) return;
+    const targetName = isInsideCustomGroup() ? "目前群組" : "外部待播清單（群組資料夾副本將保留）";
+    if (confirm(`確定要清空${targetName}的影片嗎？`)) {
+      if (isInsideCustomGroup()) {
+        groupItems[activeGroupFilter] = [];
+      } else {
+        currentPlaylist = [];
+      }
       renderPlaylist();
       chrome.storage.local.set({
         playState: { isPlaying: false, currentIndex: 0, playerTabId: null }
       });
-      savePlaylist([], () => {
+      saveActiveList(() => {
         setStatus("已清空清單", "info");
       });
     }
@@ -1978,7 +2056,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.12";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.13";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }

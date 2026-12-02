@@ -186,8 +186,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (action === "SAVE_GROUP_ITEMS") {
+    const groupItems = message.groupItems && typeof message.groupItems === "object" ? message.groupItems : {};
+    const nowTs = Date.now();
+    chrome.storage.local.set({ group_items: groupItems, local_updated_at: nowTs }, async () => {
+      const list = await getSyncedPlaylist();
+      scheduleAutoCloudUpload(list);
+      sendResponse({ success: true });
+    });
+    return true;
+  }
+
   if (action === "START_PLAYLIST") {
-    startPlayback(message.startIndex ?? 0).then((res) => sendResponse(res));
+    startPlayback(message.startIndex ?? 0, message.groupId || "all").then((res) => sendResponse(res));
     return true;
   }
 
@@ -220,21 +231,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (action === "CHECK_TAB_STATUS") {
-    getSyncedPlaylist().then((playlist) => {
-      chrome.storage.local.get(["playState", "autoFullscreen", "autoSpeedEnabled", "playbackSpeed"], (res) => {
-        const ps = res.playState || {};
-        const isPlayerTab = ps.isPlaying && (ps.playerTabId === sender.tab?.id);
-        sendResponse({
-          isPlayerTab,
-          isPlaying: ps.isPlaying,
-          currentIndex: ps.currentIndex,
-          currentItem: playlist[ps.currentIndex] || null,
-          nextItem: playlist[ps.currentIndex + 1] || null,
-          total: playlist.length,
-          autoFullscreen: res.autoFullscreen !== false,
-          autoSpeedEnabled: !!res.autoSpeedEnabled,
-          playbackSpeed: res.playbackSpeed || 1.5
-        });
+    chrome.storage.local.get(["playState", "autoFullscreen", "autoSpeedEnabled", "playbackSpeed"], async (res) => {
+      const ps = res.playState || {};
+      const playlist = await getPlaybackQueue(ps.groupId);
+      const isPlayerTab = ps.isPlaying && (ps.playerTabId === sender.tab?.id);
+      sendResponse({
+        isPlayerTab,
+        isPlaying: ps.isPlaying,
+        currentIndex: ps.currentIndex,
+        currentItem: playlist[ps.currentIndex] || null,
+        nextItem: playlist[ps.currentIndex + 1] || null,
+        total: playlist.length,
+        autoFullscreen: res.autoFullscreen !== false,
+        autoSpeedEnabled: !!res.autoSpeedEnabled,
+        playbackSpeed: res.playbackSpeed || 1.5
       });
     });
     return true;
@@ -465,6 +475,9 @@ async function autoSyncFromCloudIfNewer() {
       });
       if (Array.isArray(cloudRes.groups) && cloudRes.groups.length > 0) {
         await chrome.storage.local.set({ video_groups: cloudRes.groups });
+      }
+      if (cloudRes.groupItems && typeof cloudRes.groupItems === "object") {
+        await chrome.storage.local.set({ group_items: cloudRes.groupItems });
       }
       updateBadge();
     }
@@ -702,11 +715,23 @@ async function addPlaylistItem(item) {
   return list;
 }
 
+async function getPlaybackQueue(groupId) {
+  if (!groupId || groupId === "all" || groupId === "grp_default") {
+    return await getSyncedPlaylist();
+  }
+  const { group_items } = await chrome.storage.local.get(["group_items"]);
+  if (group_items && Array.isArray(group_items[groupId])) {
+    return group_items[groupId];
+  }
+  const all = await getSyncedPlaylist();
+  return all.filter((x) => Array.isArray(x.groupIds) && x.groupIds.includes(groupId));
+}
+
 /**
  * 啟動自動播放
  */
-async function startPlayback(startIndex = 0) {
-  const playlist = await getSyncedPlaylist();
+async function startPlayback(startIndex = 0, groupId = "all") {
+  const playlist = await getPlaybackQueue(groupId);
   const { playState } = await chrome.storage.local.get(["playState"]);
 
   if (!playlist || playlist.length === 0) {
@@ -751,7 +776,8 @@ async function startPlayback(startIndex = 0) {
   const newPlayState = {
     isPlaying: true,
     currentIndex: validIndex,
-    playerTabId: targetTabId
+    playerTabId: targetTabId,
+    groupId: groupId || "all"
   };
 
   await chrome.storage.local.set({ playState: newPlayState });
@@ -786,9 +812,9 @@ async function stopPlayback() {
  * 處理影片播放結束事件（換下一部）
  */
 async function handleVideoEnded(tabId) {
-  const playlist = await getSyncedPlaylist();
   const { playState } = await chrome.storage.local.get(["playState"]);
   if (!playState || !playState.isPlaying) return { handled: false };
+  const playlist = await getPlaybackQueue(playState.groupId);
 
   if (tabId && playState.playerTabId && tabId !== playState.playerTabId) {
     return { handled: false };
@@ -836,9 +862,9 @@ async function skipNext(tabId) {
  * 手動跳至上一部
  */
 async function skipPrev(tabId) {
-  const playlist = await getSyncedPlaylist();
   const { playState } = await chrome.storage.local.get(["playState"]);
   if (!playState || !playState.isPlaying) return { handled: false };
+  const playlist = await getPlaybackQueue(playState.groupId);
 
   const prevIndex = Math.max(0, playState.currentIndex - 1);
   const prevItem = playlist[prevIndex];

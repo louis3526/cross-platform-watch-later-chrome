@@ -113,12 +113,20 @@ async function uploadToCloudSync(playlist, customCode = null) {
   }
 
   const packed = packListForCloud(playlist);
-  const locRes = await chrome.storage.local.get(["video_groups", "local_updated_at"]);
+  const locRes = await chrome.storage.local.get(["video_groups", "group_items", "local_updated_at"]);
   const groups = locRes?.video_groups || [];
+  const rawGroupItems = locRes?.group_items || {};
+  const packedGroupItems = {};
+  Object.keys(rawGroupItems).forEach((gid) => {
+    if (Array.isArray(rawGroupItems[gid])) {
+      packedGroupItems[gid] = packListForCloud(rawGroupItems[gid]);
+    }
+  });
   const updatedAt = typeof locRes?.local_updated_at === "number" && locRes.local_updated_at > 0 ? locRes.local_updated_at : Date.now();
   const jsonStr = JSON.stringify({
     playlist: packed,
     groups: groups,
+    groupItems: packedGroupItems,
     count: playlist.length,
     updatedAt
   });
@@ -198,6 +206,15 @@ async function downloadFromCloudSync(customCode = null) {
             const data = JSON.parse(payloadText.trim());
             if (data && Array.isArray(data.playlist)) {
               const unpacked = unpackListFromCloud(data.playlist);
+              const unpackedGroupItems = {};
+              if (data.groupItems && typeof data.groupItems === "object") {
+                Object.keys(data.groupItems).forEach((gid) => {
+                  if (Array.isArray(data.groupItems[gid])) {
+                    unpackedGroupItems[gid] = unpackListFromCloud(data.groupItems[gid]);
+                  }
+                });
+                await chrome.storage.local.set({ group_items: unpackedGroupItems });
+              }
               if (Array.isArray(data.groups) && data.groups.length > 0) {
                 await chrome.storage.local.set({ video_groups: data.groups });
               }
@@ -207,6 +224,7 @@ async function downloadFromCloudSync(customCode = null) {
                 success: true,
                 playlist: unpacked,
                 groups: data.groups || [],
+                groupItems: unpackedGroupItems,
                 count: unpacked.length,
                 updatedAt: data.updatedAt || Date.now()
               };
@@ -232,6 +250,15 @@ async function downloadFromCloudSync(customCode = null) {
         const data = JSON.parse(text.trim());
         if (data && Array.isArray(data.playlist)) {
           const unpacked = unpackListFromCloud(data.playlist);
+          const unpackedGroupItems = {};
+          if (data.groupItems && typeof data.groupItems === "object") {
+            Object.keys(data.groupItems).forEach((gid) => {
+              if (Array.isArray(data.groupItems[gid])) {
+                unpackedGroupItems[gid] = unpackListFromCloud(data.groupItems[gid]);
+              }
+            });
+            await chrome.storage.local.set({ group_items: unpackedGroupItems });
+          }
           if (Array.isArray(data.groups) && data.groups.length > 0) {
             await chrome.storage.local.set({ video_groups: data.groups });
           }
@@ -241,6 +268,7 @@ async function downloadFromCloudSync(customCode = null) {
             success: true,
             playlist: unpacked,
             groups: data.groups || [],
+            groupItems: unpackedGroupItems,
             count: unpacked.length,
             updatedAt: data.updatedAt || Date.now()
           };

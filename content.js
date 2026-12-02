@@ -1551,17 +1551,39 @@
     });
 
     function loadMusicFolder() {
-      chrome.storage.local.get(["playlist", "video_groups"], (res) => {
+      chrome.storage.local.get(["playlist", "video_groups", "group_items"], (res) => {
         const all = Array.isArray(res?.playlist) ? res.playlist : [];
         const groups = Array.isArray(res?.video_groups) ? res.video_groups : [];
+        const groupItems = res?.group_items && typeof res.group_items === "object" ? res.group_items : {};
         const musicIds = groups
           .filter((g) => g.id === "grp_music" || (g.name || "").includes("音樂"))
           .map((g) => g.id);
         if (!musicIds.includes("grp_music")) musicIds.push("grp_music");
 
-        musicList = all.filter(
-          (item) => Array.isArray(item.groupIds) && item.groupIds.some((gid) => musicIds.includes(gid))
-        );
+        const merged = [];
+        const seen = new Set();
+        const pushUnique = (item) => {
+          if (!item) return;
+          const key = item.videoId || item.url || item.id;
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          merged.push(item);
+        };
+
+        // 1. 優先讀取獨立群組資料夾複製副本 (group_items)
+        musicIds.forEach((gid) => {
+          if (Array.isArray(groupItems[gid])) {
+            groupItems[gid].forEach(pushUnique);
+          }
+        });
+        // 2. 向下相容舊版尚留於外部清單的音樂項目
+        all.forEach((item) => {
+          if (Array.isArray(item.groupIds) && item.groupIds.some((gid) => musicIds.includes(gid))) {
+            pushUnique(item);
+          }
+        });
+
+        musicList = merged;
         if (bgmIndex >= musicList.length) bgmIndex = 0;
         updateBgmUI();
       });
@@ -1569,7 +1591,7 @@
 
     loadMusicFolder();
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && (changes.playlist || changes.video_groups)) {
+      if (area === "local" && (changes.playlist || changes.video_groups || changes.group_items)) {
         loadMusicFolder();
       }
     });
