@@ -270,6 +270,17 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // 安全局部補齊時長/縮圖（絕不用舊陣列快照蓋掉最新群組分類或排序）
+  function patchLiveItemMeta(itemId, patch) {
+    if (!itemId) return;
+    const live = currentPlaylist.find((x) => x.id === itemId);
+    if (live) {
+      if (patch.duration) live.duration = patch.duration;
+      if (patch.thumbnail) live.thumbnail = patch.thumbnail;
+    }
+    chrome.runtime.sendMessage({ action: "PATCH_ITEM_META", id: itemId, ...patch });
+  }
+
   // 監聽 Background 與雲端狀態變更事件（隔壁電腦加入或刪除，本地即刻同步更新）
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.playlist) {
@@ -820,7 +831,7 @@ document.addEventListener("DOMContentLoaded", () => {
                   metaBox.prepend(dot);
                   metaBox.prepend(tag);
                 }
-                savePlaylist(currentPlaylist);
+                patchLiveItemMeta(item.id, { duration: realDur });
               }
             }
           })
@@ -844,7 +855,7 @@ document.addEventListener("DOMContentLoaded", () => {
               if (imgElem) {
                 imgElem.src = realPic;
               }
-              savePlaylist(currentPlaylist);
+              patchLiveItemMeta(item.id, { thumbnail: realPic });
             }
           })
           .catch((e) => console.warn("Live fetch Bilibili pic:", e));
@@ -878,7 +889,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 metaBox.prepend(dot);
                 metaBox.prepend(tag);
               }
-              savePlaylist(currentPlaylist);
+              patchLiveItemMeta(item.id, { duration: realDur });
             }
           })
           .catch((e) => console.warn("Live fetch YouTube duration:", e));
@@ -923,7 +934,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 metaBox.prepend(dot);
                 metaBox.prepend(tag);
               }
-              savePlaylist(currentPlaylist);
+              patchLiveItemMeta(item.id, { duration: realDur });
             }
           })
           .catch((e) => console.warn(`Live fetch ${item.platform} duration:`, e));
@@ -1967,7 +1978,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadLatestZip = document.getElementById("btn-download-latest-zip");
   const btnCopyGitPull = document.getElementById("btn-copy-git-pull");
 
-  const localVersion = chrome.runtime.getManifest()?.version || "1.0.9";
+  const localVersion = chrome.runtime.getManifest()?.version || "1.0.10";
   if (updateLocalVersion) {
     updateLocalVersion.textContent = `v${localVersion}`;
   }

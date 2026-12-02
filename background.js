@@ -152,6 +152,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (action === "PATCH_ITEM_META") {
+    const { id, duration, thumbnail } = message;
+    if (!id) {
+      sendResponse({ success: false });
+      return false;
+    }
+    getSyncedPlaylist().then(async (freshList) => {
+      const target = freshList.find((x) => x.id === id);
+      if (target) {
+        if (duration && !target.duration) target.duration = duration;
+        if (thumbnail && (!target.thumbnail || target.thumbnail.includes("favicon.ico") || target.thumbnail.startsWith("http://"))) {
+          target.thumbnail = thumbnail;
+        }
+        await saveSyncedPlaylist(freshList);
+      }
+      sendResponse({ success: true });
+    });
+    return true;
+  }
+
   if (action === "GET_STATE") {
     getSyncedPlaylist().then((playlist) => {
       chrome.storage.local.get(["playState"], (res) => {
@@ -401,7 +421,7 @@ async function saveSyncedPlaylist(list) {
   } finally {
     setTimeout(() => {
       isSavingPlaylist = false;
-    }, 300);
+    }, 1200);
   }
 
   // 3. 自動非同步上傳至網路雲端空間（防關機遺失）
@@ -882,7 +902,7 @@ async function backfillMissingDurations() {
   if (missing.length === 0) return;
 
   isBackfilling = true;
-  let updated = false;
+  const patches = new Map();
 
   for (const item of list) {
     const isBogusDuration = isBogus(item.duration);
@@ -890,6 +910,7 @@ async function backfillMissingDurations() {
 
     if (!isBogusDuration && !isBogusThumb) continue;
 
+    const patch = {};
     if (item.platform === "bilibili" && item.videoId) {
       // 1. 補齊 B 站封面縮圖 (若黑屏、遺失或為 favicon)
       if (isBogusThumb) {
@@ -903,8 +924,7 @@ async function backfillMissingDurations() {
           if (vResp.ok) {
             const vJson = await vResp.json();
             if (vJson.code === 0 && vJson.data?.pic) {
-              item.thumbnail = vJson.data.pic.replace("http://", "https://");
-              updated = true;
+              patch.thumbnail = vJson.data.pic.replace("http://", "https://");
             }
           }
         } catch (e) {
@@ -930,8 +950,7 @@ async function backfillMissingDurations() {
                 const m = Math.floor((sec % 3600) / 60);
                 const s = sec % 60;
                 const sStr = s < 10 ? `0${s}` : `${s}`;
-                item.duration = h > 0 ? `${h}:${m < 10 ? '0' : ''}${m}:${sStr}` : `${m}:${sStr}`;
-                updated = true;
+                patch.duration = h > 0 ? `${h}:${m < 10 ? '0' : ''}${m}:${sStr}` : `${m}:${sStr}`;
               }
             }
           }
@@ -951,8 +970,7 @@ async function backfillMissingDurations() {
             const m = Math.floor((sec % 3600) / 60);
             const s = sec % 60;
             const sStr = s < 10 ? `0${s}` : `${s}`;
-            item.duration = h > 0 ? `${h}:${m < 10 ? '0' : ''}${m}:${sStr}` : `${m}:${sStr}`;
-            updated = true;
+            patch.duration = h > 0 ? `${h}:${m < 10 ? '0' : ''}${m}:${sStr}` : `${m}:${sStr}`;
           }
         }
       } catch (e) {
@@ -961,14 +979,34 @@ async function backfillMissingDurations() {
     } else if ((item.platform === "tiktok" || item.platform === "facebook") && item.url) {
       const dur = await fetchShortVideoDurationFromHtml(item.url, item.platform);
       if (dur) {
-        item.duration = dur;
-        updated = true;
+        patch.duration = dur;
       }
+    }
+
+    if (patch.duration || patch.thumbnail) {
+      patches.set(item.id, patch);
     }
   }
 
-  if (updated) {
-    await saveSyncedPlaylist(list);
+  // 重新讀取最新清單後僅局部合併時長/縮圖，絕不用舊快照覆蓋最新群組分類或增刪
+  if (patches.size > 0) {
+    const freshList = await getSyncedPlaylist();
+    let applied = false;
+    freshList.forEach((freshItem) => {
+      const p = patches.get(freshItem.id);
+      if (!p) return;
+      if (p.duration && isBogus(freshItem.duration)) {
+        freshItem.duration = p.duration;
+        applied = true;
+      }
+      if (p.thumbnail && (!freshItem.thumbnail || freshItem.thumbnail.includes("favicon.ico") || freshItem.thumbnail.startsWith("http://"))) {
+        freshItem.thumbnail = p.thumbnail;
+        applied = true;
+      }
+    });
+    if (applied) {
+      await saveSyncedPlaylist(freshList);
+    }
   }
   isBackfilling = false;
 }
