@@ -123,12 +123,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!item) {
         sendResponse({ success: false, error: "不支援的影片網址（僅支援 YouTube 與 Bilibili）" });
       } else {
-        addPlaylistItem(item).then((playlist) => {
+        addPlaylistItem(item, message.targetGroupId || "grp_default").then((playlist) => {
           sendResponse({ success: true, item, playlist });
         });
       }
     });
     return true; // 非同步響應
+  }
+
+  if (action === "REMOVE_FROM_GROUP") {
+    removeFromGroupFolder(message.url, message.groupId || "grp_default").then(() => {
+      sendResponse({ success: true });
+    });
+    return true;
   }
 
   if (action === "SAVE_PLAYLIST") {
@@ -696,7 +703,31 @@ async function parseVideoInfo(rawUrl, fallbackTitle = "", fallbackDuration = "",
 /**
  * 將項目寫入雲端播放清單 (自動雲端同步，若重複則置頂更新)
  */
-async function addPlaylistItem(item) {
+async function addPlaylistItem(item, targetGroupId = "grp_default") {
+  if (targetGroupId && targetGroupId !== "grp_default") {
+    const loc = await chrome.storage.local.get(["group_items"]);
+    const groupItems = loc?.group_items && typeof loc.group_items === "object" ? loc.group_items : {};
+    if (!Array.isArray(groupItems[targetGroupId])) groupItems[targetGroupId] = [];
+
+    const folder = groupItems[targetGroupId];
+    const existingIdx = folder.findIndex(
+      (x) => (x.videoId && item.videoId && x.platform === item.platform && x.videoId === item.videoId) || x.url === item.url
+    );
+    if (existingIdx >= 0) {
+      const existing = folder.splice(existingIdx, 1)[0];
+      if (!existing.duration && item.duration) existing.duration = item.duration;
+      folder.unshift(existing);
+    } else {
+      const copy = { ...item, id: `${item.platform || "v"}_${item.videoId || Date.now()}_${targetGroupId}`, groupIds: [targetGroupId] };
+      folder.unshift(copy);
+    }
+
+    await chrome.storage.local.set({ group_items: groupItems, local_updated_at: Date.now() });
+    const list = await getSyncedPlaylist();
+    scheduleAutoCloudUpload(list);
+    return list;
+  }
+
   const list = await getSyncedPlaylist();
   // 檢查是否已存在 (根據 videoId 或 URL 比對)
   const existingIdx = list.findIndex(
@@ -713,6 +744,25 @@ async function addPlaylistItem(item) {
   }
   await saveSyncedPlaylist(list);
   return list;
+}
+
+async function removeFromGroupFolder(rawUrl, groupId = "grp_default") {
+  if (!rawUrl) return;
+  const matchId = (x) => x && (x.url === rawUrl || (x.videoId && rawUrl.includes(x.videoId)));
+  if (!groupId || groupId === "grp_default") {
+    const list = await getSyncedPlaylist();
+    const next = list.filter((x) => !matchId(x));
+    await saveSyncedPlaylist(next);
+    return;
+  }
+  const loc = await chrome.storage.local.get(["group_items"]);
+  const groupItems = loc?.group_items && typeof loc.group_items === "object" ? loc.group_items : {};
+  if (Array.isArray(groupItems[groupId])) {
+    groupItems[groupId] = groupItems[groupId].filter((x) => !matchId(x));
+    await chrome.storage.local.set({ group_items: groupItems, local_updated_at: Date.now() });
+    const list = await getSyncedPlaylist();
+    scheduleAutoCloudUpload(list);
+  }
 }
 
 async function getPlaybackQueue(groupId) {

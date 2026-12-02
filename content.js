@@ -603,37 +603,26 @@
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (btn.classList.contains("cppd-added")) return;
 
         const st = singleShortBtnState;
         const thumb = st.thumb || captureVideoFrame(st.videoEl);
         const dur = extractShortVideoDuration(st.videoEl, document);
 
-        try {
-          chrome.runtime.sendMessage(
-            { action: "PARSE_AND_ADD", url: st.url, title: st.title, duration: dur, thumbnail: thumb },
-            (res) => {
-              if (chrome.runtime.lastError || !res || !res.success) {
-                btn.classList.remove("cppd-added");
-                const spRetry = document.createElement("span");
-                spRetry.textContent = "➕";
-                btn.replaceChildren(spRetry, document.createTextNode(" " + ci18n("btnWatchLater")));
-                showToast(chrome.runtime.lastError ? ci18n("toastNeedReload") : (res?.error || "加入失敗"));
-                return;
-              }
-              btn.classList.add("cppd-added");
-              const spOk = document.createElement("span");
-              spOk.textContent = "✓";
-              btn.replaceChildren(spOk, document.createTextNode(" " + ci18n("btnWatchLaterAdded")));
-              btn.title = ci18n("btnWatchLaterInList");
-              const finalTitle = res?.item?.title || st.title || "Video";
-              showToast(ci18n("toastAdded", { title: finalTitle }));
-            }
-          );
-        } catch (err) {
-          btn.classList.remove("cppd-added");
-          showToast(ci18n("toastNeedReload"));
-        }
+        openGroupPickerMenu(btn, { url: st.url, title: st.title, duration: dur, thumbnail: thumb }, (checkedAny) => {
+          if (checkedAny) {
+            btn.classList.add("cppd-added");
+            const spOk = document.createElement("span");
+            spOk.textContent = "✓";
+            btn.replaceChildren(spOk, document.createTextNode(" " + ci18n("btnWatchLaterAdded")));
+            btn.title = ci18n("btnWatchLaterInList");
+          } else {
+            btn.classList.remove("cppd-added");
+            const spPlus = document.createElement("span");
+            spPlus.textContent = "➕";
+            btn.replaceChildren(spPlus, document.createTextNode(" " + ci18n("btnWatchLater")));
+            btn.title = ci18n("btnWatchLaterTitle");
+          }
+        });
       });
 
       // 滑鼠懸停守護：滑鼠移入時暫時顯示，移出且播放時自動消失
@@ -945,6 +934,153 @@
     });
   }
 
+  let activePickerAnchor = null;
+
+  function closeGroupPickerMenu() {
+    const existing = document.getElementById("cppd-group-picker-menu");
+    if (existing) existing.remove();
+    activePickerAnchor = null;
+  }
+
+  document.addEventListener("click", (e) => {
+    const menu = document.getElementById("cppd-group-picker-menu");
+    if (!menu) return;
+    if (menu.contains(e.target) || (activePickerAnchor && activePickerAnchor.contains(e.target))) return;
+    closeGroupPickerMenu();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeGroupPickerMenu();
+  });
+
+  /**
+   * 彈出目前所有群組資料夾勾選清單（點方格打勾立即存進該群組）
+   */
+  function openGroupPickerMenu(anchorBtn, videoMeta, onCheckedStateChange) {
+    const existing = document.getElementById("cppd-group-picker-menu");
+    if (existing && activePickerAnchor === anchorBtn) {
+      closeGroupPickerMenu();
+      return;
+    }
+    closeGroupPickerMenu();
+    activePickerAnchor = anchorBtn;
+
+    const menu = document.createElement("div");
+    menu.id = "cppd-group-picker-menu";
+    ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend", "click"].forEach((evt) => {
+      menu.addEventListener(evt, (e) => e.stopPropagation());
+    });
+
+    const header = document.createElement("div");
+    header.className = "cppd-picker-header";
+    const hTitle = document.createElement("span");
+    hTitle.textContent = "📁 選擇要存入的群組清單";
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "cppd-picker-close";
+    closeBtn.textContent = "✕";
+    closeBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeGroupPickerMenu();
+    });
+    header.append(hTitle, closeBtn);
+
+    const listBox = document.createElement("div");
+    listBox.className = "cppd-picker-list";
+    menu.append(header, listBox);
+    document.body.appendChild(menu);
+
+    // 計算貼近按鈕且不超出螢幕的座標
+    const btnRect = anchorBtn.getBoundingClientRect();
+    const topPos = Math.min(window.innerHeight - 240, btnRect.bottom + 6);
+    const leftPos = Math.min(window.innerWidth - 240, Math.max(8, btnRect.left));
+    menu.style.top = `${Math.max(8, topPos)}px`;
+    menu.style.left = `${leftPos}px`;
+
+    const defaultGroups = [
+      { id: "grp_default", name: "預設清單", badge: "📁" },
+      { id: "grp_music", name: "音樂收藏", badge: "🎵" },
+      { id: "grp_tech", name: "科技開箱", badge: "💻" }
+    ];
+
+    chrome.storage.local.get(["video_groups", "playlist", "group_items"], (res) => {
+      const groups = Array.isArray(res?.video_groups) && res.video_groups.length > 0 ? res.video_groups : defaultGroups;
+      const mainList = Array.isArray(res?.playlist) ? res.playlist : [];
+      const groupItems = res?.group_items && typeof res.group_items === "object" ? res.group_items : {};
+
+      const isVideoInList = (arr) => {
+        if (!Array.isArray(arr)) return false;
+        const ytM = (videoMeta.url || "").match(/(?:watch\?v=|shorts\/|youtu\.be\/)([^"&?\/\s]{11})/i);
+        const biliM = (videoMeta.url || "").match(/(BV[a-zA-Z0-9]+)/i);
+        const vid = ytM?.[1] || biliM?.[1] || "";
+        return arr.some((x) => (vid && x.videoId === vid) || x.url === videoMeta.url);
+      };
+
+      const checkedIds = new Set();
+      groups.forEach((grp) => {
+        const folder = grp.id === "grp_default" ? mainList : (groupItems[grp.id] || []);
+        if (isVideoInList(folder)) checkedIds.add(grp.id);
+      });
+
+      groups.forEach((grp) => {
+        const row = document.createElement("label");
+        row.className = `cppd-picker-row ${checkedIds.has(grp.id) ? "is-checked" : ""}`;
+
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.className = "cppd-picker-checkbox";
+        chk.checked = checkedIds.has(grp.id);
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "cppd-picker-name";
+        nameSpan.textContent = `${grp.badge || "📁"} ${grp.name}`;
+
+        chk.addEventListener("change", () => {
+          const wantAdd = chk.checked;
+          row.classList.toggle("is-checked", wantAdd);
+          if (wantAdd) {
+            checkedIds.add(grp.id);
+            try {
+              chrome.runtime.sendMessage(
+                {
+                  action: "PARSE_AND_ADD",
+                  url: videoMeta.url,
+                  title: videoMeta.title,
+                  duration: videoMeta.duration,
+                  thumbnail: videoMeta.thumbnail,
+                  targetGroupId: grp.id
+                },
+                (resp) => {
+                  if (chrome.runtime.lastError || !resp || !resp.success) {
+                    chk.checked = false;
+                    row.classList.remove("is-checked");
+                    checkedIds.delete(grp.id);
+                    showToast(chrome.runtime.lastError ? ci18n("toastNeedReload") : (resp?.error || "加入失敗"));
+                    return;
+                  }
+                  const finalTitle = resp?.item?.title || videoMeta.title || "影片";
+                  showToast(`✓ 已存至「${grp.badge || "📁"} ${grp.name}」: ${finalTitle}`);
+                  onCheckedStateChange?.(checkedIds.size > 0);
+                }
+              );
+            } catch (err) {
+              showToast(ci18n("toastNeedReload"));
+            }
+          } else {
+            checkedIds.delete(grp.id);
+            chrome.runtime.sendMessage({ action: "REMOVE_FROM_GROUP", url: videoMeta.url, groupId: grp.id }, () => {
+              showToast(`已從「${grp.badge || "📁"} ${grp.name}」移出`);
+              onCheckedStateChange?.(checkedIds.size > 0);
+            });
+          }
+        });
+
+        row.append(chk, nameSpan);
+        listBox.appendChild(row);
+      });
+    });
+  }
+
   /**
    * 建立並掛載封面浮動按鈕 (雙重捕獲階段攔截，徹底杜絕點擊穿透問題)
    */
@@ -985,16 +1121,10 @@
       e.stopPropagation();
     });
 
-    // 核心點擊處理函式：阻止默認跳轉並執行加入清單邏輯
+    // 核心點擊處理函式：阻止默認跳轉並彈出群組勾選清單
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-
-      if (btn.classList.contains("cppd-added")) return;
-
-      btn.classList.add("cppd-added");
-      setBtnLabel(btn, "✓", ci18n("btnWatchLaterAdded"));
-      btn.title = ci18n("btnWatchLaterInList");
 
       // 點擊當下動態複查最新時長 (必須包含時間冒號格式，嚴格排除純數字如 557)
       let finalDuration = videoDuration;
@@ -1024,27 +1154,21 @@
         finalThumb = captureVideoFrame(card || container);
       }
 
-      // 呼叫 Background 加入清單（附帶時長與縮圖）
-      try {
-        chrome.runtime.sendMessage(
-          { action: "PARSE_AND_ADD", url: videoUrl, title: videoTitle, duration: finalDuration, thumbnail: finalThumb },
-          (res) => {
-            if (chrome.runtime.lastError) {
-              console.warn("sendMessage error:", chrome.runtime.lastError);
-              btn.classList.remove("cppd-added");
-              setBtnLabel(btn, "➕", ci18n("btnWatchLater"));
-              showToast(ci18n("toastNeedReload"));
-              return;
-            }
-            const finalTitle = res?.item?.title || videoTitle || "影片";
-            showToast(ci18n("toastAdded", { title: finalTitle }));
+      openGroupPickerMenu(
+        btn,
+        { url: videoUrl, title: videoTitle, duration: finalDuration, thumbnail: finalThumb },
+        (checkedAny) => {
+          if (checkedAny) {
+            btn.classList.add("cppd-added");
+            setBtnLabel(btn, "✓", ci18n("btnWatchLaterAdded"));
+            btn.title = ci18n("btnWatchLaterInList");
+          } else {
+            btn.classList.remove("cppd-added");
+            setBtnLabel(btn, "➕", ci18n("btnWatchLater"));
+            btn.title = ci18n("btnWatchLaterTitle");
           }
-        );
-      } catch (err) {
-        btn.classList.remove("cppd-added");
-        setBtnLabel(btn, "➕", ci18n("btnWatchLater"));
-        showToast(ci18n("toastNeedReload"));
-      }
+        }
+      );
     });
 
     wrapper.appendChild(btn);
