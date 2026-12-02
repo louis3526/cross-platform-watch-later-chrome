@@ -935,23 +935,51 @@
   }
 
   let activePickerAnchor = null;
+  let activePickerUrl = "";
 
   function closeGroupPickerMenu() {
     const existing = document.getElementById("cppd-group-picker-menu");
     if (existing) existing.remove();
     activePickerAnchor = null;
+    activePickerUrl = "";
   }
 
-  document.addEventListener("click", (e) => {
-    const menu = document.getElementById("cppd-group-picker-menu");
-    if (!menu) return;
-    if (menu.contains(e.target) || (activePickerAnchor && activePickerAnchor.contains(e.target))) return;
-    closeGroupPickerMenu();
+  // 捕獲階段監聽外部點擊（即使 SPA 連結阻斷冒泡也能立即關閉選單）
+  ["pointerdown", "click"].forEach((evtName) => {
+    document.addEventListener(
+      evtName,
+      (e) => {
+        const menu = document.getElementById("cppd-group-picker-menu");
+        if (!menu) return;
+        if (menu.contains(e.target) || (activePickerAnchor && activePickerAnchor.contains(e.target))) return;
+        closeGroupPickerMenu();
+      },
+      true
+    );
   });
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeGroupPickerMenu();
   });
+
+  // 頁面切換 / SPA 導航 / 分頁切換 / 視窗失焦時自動關閉未選擇的選單
+  ["yt-navigate-start", "yt-navigate-finish", "yt-page-data-updated", "spfdone", "popstate", "hashchange"].forEach((evt) => {
+    window.addEventListener(evt, closeGroupPickerMenu, true);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) closeGroupPickerMenu();
+  });
+  window.addEventListener("blur", closeGroupPickerMenu);
+
+  // 定時檢查網址是否變更或原按鈕已隨頁面切換被移除
+  setInterval(() => {
+    if (!document.getElementById("cppd-group-picker-menu")) return;
+    if (activePickerUrl && location.href !== activePickerUrl) {
+      closeGroupPickerMenu();
+    } else if (activePickerAnchor && !document.body.contains(activePickerAnchor)) {
+      closeGroupPickerMenu();
+    }
+  }, 250);
 
   /**
    * 彈出目前所有群組資料夾勾選清單（點方格打勾立即存進該群組）
@@ -964,6 +992,7 @@
     }
     closeGroupPickerMenu();
     activePickerAnchor = anchorBtn;
+    activePickerUrl = location.href;
 
     const menu = document.createElement("div");
     menu.id = "cppd-group-picker-menu";
